@@ -1,0 +1,204 @@
+# One-off probe: do Vibench's checks and builds pass on GitHub-hosted runners, how long do they take, what is missing.
+# Manual only. No secrets, no signing, no deployment, no Release. Every round is a fresh virtual machine.
+name: ci-probe
+run-name: ${{ inputs.label }} ${{ inputs.suites }} ${{ inputs.systems }} x ${{ inputs.rounds }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      label:
+        description: What this run is for
+        default: probe
+      suites:
+        description: JSON array of suite names
+        default: '["typecheck","unit","stories","hosted-e2e","web-build","relay-slow","deploy","relay","relay-build","release-build","accept"]'
+      systems:
+        description: JSON array of runner labels
+        default: '["macos-26","ubuntu-24.04"]'
+      rounds:
+        description: JSON array of round numbers
+        default: '[1]'
+
+permissions:
+  contents: read
+
+jobs:
+  suite:
+    name: ${{ matrix.suite }} / ${{ matrix.system }} / ${{ matrix.round }}
+    runs-on: ${{ matrix.system }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: ${{ fromJSON(inputs.suites) }}
+        system: ${{ fromJSON(inputs.systems) }}
+        round: ${{ fromJSON(inputs.rounds) }}
+        exclude:
+          # Both need macOS: clang/sips/iconutil/codesign, and launchd.
+          - { suite: release-build, system: ubuntu-24.04 }
+          - { suite: accept, system: ubuntu-24.04 }
+    defaults:
+      run:
+        shell: bash
+    env:
+      # The root test commands print everything to the job log, not only to tmp/test-runs/.
+      VIBENCH_TEST_VERBOSE: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Machine
+        run: |
+          uname -a
+          getconf _NPROCESSORS_ONLN
+          if [ "$RUNNER_OS" = macOS ]; then sw_vers; sysctl -n hw.memsize machdep.cpu.brand_string; else free -m; fi
+          echo "TZ=$(date +%Z) LANG=${LANG:-unset} user=$(id -un) uid=$(id -u) shell=${SHELL:-unset} TMPDIR=${TMPDIR:-unset}"
+          git --version
+          git config --global --list --name-only || true
+
+      # Node, Bun and Caddy at mise.toml's versions. Not for the accept suite: a user's Mac has none of them.
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        if: matrix.suite != 'accept'
+        with:
+          version: 2026.12.15
+
+      - name: pnpm
+        if: matrix.suite != 'accept'
+        run: |
+          npm install --global "$(node -p "require('./package.json').packageManager")"
+          mise reshim
+          pnpm --version
+          echo "PNPM_STORE=$(pnpm store path --silent)" >> "$GITHUB_ENV"
+
+      - name: pnpm store cache
+        if: matrix.suite != 'accept'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.PNPM_STORE }}
+          key: pnpm-${{ matrix.system }}-${{ hashFiles('pnpm-lock.yaml') }}
+
+      - name: Install dependencies
+        if: matrix.suite != 'accept'
+        run: pnpm install --frozen-lockfile
+
+      - name: Chromium
+        if: contains(fromJSON('["unit","stories","hosted-e2e","web-build"]'), matrix.suite)
+        run: |
+          options=()
+          if [ "$RUNNER_OS" = Linux ]; then options+=(--with-deps); fi
+          pnpm --dir apps/web exec playwright install "${options[@]}" chromium
+          pnpm --dir packages/noise exec playwright install chromium
+
+      # deploy/hosted/cli.ts checks the archive with `uv run python deploy/hosted/remote.py`.
+      - name: uv
+        if: matrix.suite == 'relay-build'
+        run: |
+          mise use --global uv@0.11
+          mise reshim
+          uv --version
+
+      - name: Suite
+        id: suite
+        env:
+          SUITE: ${{ matrix.suite }}
+          SYSTEM: ${{ matrix.system }}
+          ROUND: ${{ matrix.round }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/probe"
+          run() {
+            case "$SUITE" in
+              typecheck) pnpm typecheck ;;
+              unit) pnpm test ;;
+              stories) pnpm test:stories ;;
+              hosted-e2e) pnpm --dir apps/e2e test:hosted ;;
+              web-build) pnpm --dir apps/web test:build ;;
+              relay-slow) pnpm --dir apps/relay test:slow ;;
+              deploy) pnpm test:deploy ;;
+              relay) pnpm --dir apps/relay test ;;
+              relay-build) relay_build ;;
+              release-build) release_build ;;
+              accept) accept ;;
+              # One package's tests on its own: pkg:apps/server
+              pkg:*) pnpm --dir "${SUITE#pkg:}" test ;;
+              *) echo "unknown suite $SUITE"; return 2 ;;
+            esac
+          }
+          relay_build() {
+            pnpm relay:release build --ref HEAD || return 1
+            # The deployment runs the smoke with the package's own Node (deploy/hosted/remote.py).
+            if [ "$RUNNER_OS" = Linux ]; then
+              mkdir -p "$RUNNER_TEMP/relay" && tar -xf tmp/releases/relay/*.tar -C "$RUNNER_TEMP/relay" &&
+                "$RUNNER_TEMP/relay/node/bin/node" --version &&
+                "$RUNNER_TEMP/relay/node/bin/node" "$RUNNER_TEMP/relay/src/smoke.mjs" && echo "bundled Node smoke passed"
+            fi
+          }
+          release_build() {
+            pnpm release build --ref HEAD --out "$RUNNER_TEMP/release" || return 1
+            pnpm release verify "$RUNNER_TEMP"/release/*.tar.gz || return 1
+            ls -l "$RUNNER_TEMP/release"
+          }
+          step() { printf '\n=== %s (%ss)\n' "$1" "$SECONDS"; }
+          show() {
+            "$HOME/.vibench/bin/vibench" --version
+            "$HOME/.vibench/bin/vibench" status --json
+            launchctl list | grep com.vibench || true
+          }
+          accept() {
+            local old=1.2.4 new=1.2.5 bin="$HOME/.vibench/bin/vibench" password
+            local base=https://github.com/reorx/vibench/releases/download
+            step "public installer, $old, --no-setup"
+            curl -fsSL https://vibench.dev/install.sh | sh -s -- --version "$old" --no-setup || return 1
+            step 'setup with piped answers: account, skip the relay'
+            password=$(uuidgen)
+            printf '%s\n' probe "$password" "$password" 3 | "$bin" setup --yes --claude-proxy none || return 1
+            show || return 1
+            step "download the candidate $new"
+            mkdir -p "$RUNNER_TEMP/candidate"
+            for file in "vibench-$new-darwin-arm64.tar.gz" release.json install.sh; do
+              curl -fsSL "$base/v$new/$file" -o "$RUNNER_TEMP/candidate/$file" || return 1
+            done
+            mv "$RUNNER_TEMP/candidate/release.json" "$RUNNER_TEMP/candidate/vibench-$new-darwin-arm64.release.json"
+            step "upgrade --from $new"
+            "$bin" upgrade --from "$RUNNER_TEMP/candidate/vibench-$new-darwin-arm64.tar.gz" --yes || return 1
+            show || return 1
+            step 'rollback'
+            "$bin" rollback --yes || return 1
+            show || return 1
+            step 'upgrade again'
+            "$bin" upgrade --from "$RUNNER_TEMP/candidate/vibench-$new-darwin-arm64.tar.gz" --yes || return 1
+            show || return 1
+            step 'uninstall and purge'
+            "$bin" uninstall --purge-data --yes || return 1
+            launchctl list | grep com.vibench && return 1
+            step "fresh install of the candidate $new"
+            sh "$RUNNER_TEMP/candidate/install.sh" --package "$RUNNER_TEMP/candidate/vibench-$new-darwin-arm64.tar.gz" --no-setup || return 1
+            printf '%s\n' probe "$password" "$password" 3 | "$bin" setup --yes --claude-proxy none || return 1
+            show || return 1
+            step 'done'
+          }
+          SECONDS=0
+          set +e
+          run 2>&1 | tee "$RUNNER_TEMP/probe/output.log"
+          code=${PIPESTATUS[0]}
+          printf '{"suite":"%s","system":"%s","round":%s,"exit":%s,"seconds":%s}\n' "$SUITE" "$SYSTEM" "$ROUND" "$code" "$SECONDS" |
+            tee "$RUNNER_TEMP/probe/result.json"
+          echo "slug=$(printf '%s-%s-%s' "$SUITE" "$SYSTEM" "$ROUND" | tr ':/' '--')" >> "$GITHUB_OUTPUT"
+          exit "$code"
+
+      - name: Collect logs
+        if: always() && steps.suite.outputs.slug != ''
+        run: |
+          cp -R tmp/test-runs "$RUNNER_TEMP/probe/test-runs" 2>/dev/null || true
+          cp -R apps/web/.vitest "$RUNNER_TEMP/probe/vitest" 2>/dev/null || true
+          if [ "${{ matrix.suite }}" = accept ]; then
+            cp -R "$HOME/.vibench/logs" "$RUNNER_TEMP/probe/vibench-logs" 2>/dev/null || true
+            for job in server dispatcher; do launchctl print "gui/$(id -u)/com.vibench.$job" > "$RUNNER_TEMP/probe/$job.txt" 2>&1 || true; done
+          fi
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always() && steps.suite.outputs.slug != ''
+        with:
+          name: ${{ steps.suite.outputs.slug }}
+          path: ${{ runner.temp }}/probe
+          retention-days: 14

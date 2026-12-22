@@ -18,6 +18,9 @@ on:
       units:
         description: 'JSON array of machines: the packages whose tests a macos-15 machine runs one after another'
         default: '["apps/server","packages/sessions packages/coordinator apps/dispatcher"]'
+      units_system:
+        description: 'The machine for the unit tests: macos-15, or macos-15-intel when no Apple Silicon one is free'
+        default: macos-15
       build_run:
         description: Take the packages of this earlier run instead of building them
         default: ''
@@ -118,8 +121,8 @@ jobs:
 
   units:
     if: inputs.units != '[]'
-    name: macos-15, ${{ matrix.packages }}
-    runs-on: macos-15
+    name: ${{ inputs.units_system }}, ${{ matrix.packages }}
+    runs-on: ${{ inputs.units_system }}
     timeout-minutes: 45
     strategy:
       fail-fast: false

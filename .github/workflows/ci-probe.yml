@@ -82,13 +82,14 @@ jobs:
         if: matrix.suite != 'accept'
         run: pnpm install --frozen-lockfile
 
-      - name: Chromium
+      # WebKit too: test:build opens the hosted shell in the iPhone's engine.
+      - name: Browsers
         if: contains(fromJSON('["unit","stories","hosted-e2e","web-build"]'), matrix.suite)
         run: |
           options=()
           if [ "$RUNNER_OS" = Linux ]; then options+=(--with-deps); fi
-          pnpm --dir apps/web exec playwright install "${options[@]}" chromium
-          pnpm --dir packages/noise exec playwright install chromium
+          pnpm --dir apps/web exec playwright install "${options[@]}" chromium webkit
+          pnpm --dir packages/noise exec playwright install chromium webkit
 
       # deploy/hosted/cli.ts checks the archive with `uv run python deploy/hosted/remote.py`.
       - name: uv

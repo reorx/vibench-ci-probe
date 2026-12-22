@@ -84,7 +84,7 @@ jobs:
 
       # WebKit too: test:build opens the hosted shell in the iPhone's engine.
       - name: Browsers
-        if: contains(fromJSON('["unit","unit-quiet","stories","stories-package","hosted-e2e","web-build","linux-units","pkg:packages/noise"]'), matrix.suite)
+        if: contains(fromJSON('["unit","unit-quiet","stories","stories-package","hosted-e2e","web-build","mac-gates","linux-units","pkg:packages/noise"]'), matrix.suite)
         run: |
           options=()
           if [ "$RUNNER_OS" = Linux ]; then options+=(--with-deps); fi
@@ -93,7 +93,7 @@ jobs:
 
       # deploy/hosted/cli.ts checks each archive with `uv run python deploy/hosted/remote.py`; test:deploy runs it too.
       - name: uv
-        if: contains(fromJSON('["relay-build","deploy","short"]'), matrix.suite)
+        if: contains(fromJSON('["relay-build","deploy","mac-gates","short"]'), matrix.suite)
         run: |
           mise use --global uv@0.11
           mise reshim
@@ -201,6 +201,8 @@ jobs:
             short) several=(typecheck relay relay-slow relay-build release-build) ;;
             # The unit tests that need macOS.
             mac-only) several=(pkg:packages/home pkg:apps/e2e pkg:apps/cli pkg:apps/dispatcher) ;;
+            # Everything else a release checks on macOS, on one machine.
+            mac-gates) several=(hosted-e2e web-build deploy) ;;
             # The unit tests that passed every round on Linux.
             linux-units)
               for package in connection http noise prompts protocol test-kit work-report sessions; do several+=("pkg:packages/$package"); done

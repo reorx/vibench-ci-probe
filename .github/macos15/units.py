@@ -3,6 +3,7 @@ group instead of the whole job. A group that hits its limit is stopped, its proc
 run once more one by one to name the file. A group that fails is not run again. Standard library only.
 
 units.py <logs> <package>...
+units.py <logs> <package>=<file>,<file>*5   only these files, 5 rounds, each file on its own
 """
 
 from __future__ import annotations  # macOS's own Python is 3.9
@@ -79,6 +80,29 @@ def run(package: str, files: list[str], limit: int, log: Path) -> tuple[int | No
     return code, time.monotonic() - started
 
 
+def repeat(package: str, files: list[str], rounds: int, logs: Path) -> dict:
+    folder = logs / package.replace('/', '-')
+    folder.mkdir(parents=True)
+    failed = {file: 0 for file in files}
+    for number in range(1, rounds + 1):
+        for file in files:
+            code, took = run(package, [file], FILE_SECONDS, folder / f'{number}-{Path(file).name}.log')
+            print(f'{number} {file}: {"hit the limit" if code is None else f"exit {code}"}, {took:.0f}s', flush=True)
+            failed[file] += code != 0
+    result = {'suite': f'pkg:{package}', 'rounds': rounds, 'failed': failed, 'hung': []}
+    (folder / 'result.json').write_text(json.dumps(result))
+    print(json.dumps(result), flush=True)
+    return result
+
+
+def suite(name: str, logs: Path) -> dict:
+    package, _, chosen = name.partition('=')
+    if not chosen:
+        return test_package(package, logs)
+    files, _, rounds = chosen.partition('*')
+    return repeat(package, files.split(','), int(rounds or 1), logs)
+
+
 def test_package(package: str, logs: Path) -> dict:
     folder = logs / package.replace('/', '-')
     folder.mkdir(parents=True)
@@ -110,5 +134,6 @@ def test_package(package: str, logs: Path) -> dict:
 
 
 if __name__ == '__main__':
-    results = [test_package(package, Path(sys.argv[1])) for package in sys.argv[2:]]
-    sys.exit(any(r['failed'] or r['hung'] for r in results))
+    results = [suite(name, Path(sys.argv[1])) for name in sys.argv[2:]]
+    failures = [r['failed'].values() if isinstance(r['failed'], dict) else r['failed'] for r in results]
+    sys.exit(any(any(f) for f in failures) or any(r['hung'] for r in results))

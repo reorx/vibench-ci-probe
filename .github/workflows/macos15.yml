@@ -21,6 +21,9 @@ on:
       units_system:
         description: 'The machine for the unit tests: macos-15, or macos-15-intel when no Apple Silicon one is free'
         default: macos-15
+      test_timeout:
+        description: Milliseconds each unit test may take instead of the package's own limit, to tell slow from failing
+        default: ''
       build_run:
         description: Take the packages of this earlier run instead of building them
         default: ''
@@ -149,6 +152,7 @@ jobs:
       - name: Tests
         env:
           PACKAGES: ${{ matrix.packages }}
+          TEST_TIMEOUT: ${{ inputs.test_timeout }}
           npm_config_script_shell: /bin/bash
         run: |
           read -ra packages <<< "$PACKAGES"

@@ -11,8 +11,16 @@
 #   recover    public 1.2.5, whose setup fails on macOS 15; upgrade; setup
 #   reinstall  public 1.2.5, whose setup fails on macOS 15; an upgrade that fails; uninstall --full; fresh
 #   upgrade    public 1.2.5 that works (macOS 26); upgrade; rollback; upgrade; uninstall; fresh
+#   online     what the 1.2.6 notes tell someone stuck on macOS 15 to type, nothing more: the public installer stops in
+#              setup, `vibench upgrade`, `vibench setup`. Needs RELEASE and the app site switched to it
 # macOS's own bash 3.2.
 set -euo pipefail
+
+# It uninstalls ~/.vibench with all its data before each scenario.
+if [ "${GITHUB_ACTIONS:-}" != true ]; then
+  echo 'only for a throwaway GitHub machine' >&2
+  exit 2
+fi
 
 here=$(cd "$(dirname "$0")" && pwd)
 old=1.2.5
@@ -40,6 +48,9 @@ healthy() {
   curl -fsS -o /dev/null -w 'page: HTTP %{http_code}, %{size_download} bytes\n' http://127.0.0.1:4638/welcome
 }
 
+# As typed in a new Terminal window: ~/.zprofile finds vibench, questions are answered at the prompt.
+terminal() { python3 -I "$here/tool.py" terminal "$1"; }
+
 fresh() {
   step "install $(version_of "$good")"
   if [ -n "${RELEASE:-}" ]; then
@@ -61,10 +72,14 @@ stuck() {
   public_old
   step "setup of $old, expected to fail"
   if setup; then fail "setup of $old completed: this machine does not show the problem"; fi
+  known_failure
+  ls -l "$HOME/.vibench" "$HOME/.vibench/data"
+}
+
+known_failure() {
   grep -q 'near \\*"ORDER\\*"' "$HOME/.vibench/logs/server.log" || fail 'server.log does not have near "ORDER"'
   echo 'as expected: setup failed and server.log has near "ORDER"'
   "$bin" status || true
-  ls -l "$HOME/.vibench" "$HOME/.vibench/data"
 }
 
 recover() {
@@ -98,7 +113,7 @@ reinstall() {
   [ "$("$bin" --version)" = "$old" ] || fail "not back on $old"
   "$bin" status || true
   step 'uninstall --full in a terminal'
-  python3 -I "$here/tool.py" uninstall "$bin"
+  terminal 'vibench uninstall --full'
   gone
   fresh
 }
@@ -127,6 +142,26 @@ upgrade() {
   "$bin" uninstall --purge-data --yes
   gone
   fresh
+}
+
+online() {
+  local code=0 site
+  [ -n "${RELEASE:-}" ] || fail 'online needs a public Release: set the release input'
+  step 'the version the app site offers'
+  site=$(curl -fsSL https://app.vibench.dev/release.json | plutil -extract version raw -o - -)
+  echo "$site"
+  [ "$site" = "$RELEASE" ] || fail "the app site offers $site, not $RELEASE: switch it first"
+  step "the public installer, $old, goes on to setup, expected to fail there"
+  terminal "curl -fsSL https://vibench.dev/install.sh | sh -s -- --version $old" || code=$?
+  [ "$code" = 1 ] || fail "the installer ended with $code, not with setup's failure"
+  [ "$("$bin" --version)" = "$old" ] || fail "$old is not installed"
+  known_failure
+  step 'vibench upgrade'
+  terminal 'vibench upgrade'
+  [ "$("$bin" --version)" = "$RELEASE" ] || fail "not on $RELEASE"
+  step 'vibench setup'
+  terminal 'vibench setup'
+  healthy "$RELEASE"
 }
 
 packages=$1

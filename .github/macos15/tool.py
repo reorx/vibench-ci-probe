@@ -1,8 +1,10 @@
 """Two things accept.sh cannot say in bash. Standard library only.
 
 tool.py healthy <vibench> <version>  waits until both services run <version> and this Mac's device is online
-tool.py uninstall <vibench>          `vibench uninstall --full` takes its answers only from a real terminal: gives it
-                                     one, answers y to each question and `uninstall` to the last
+tool.py terminal <command>           runs a command line in a new login shell with a real terminal, as someone types it, and
+                                     answers what the installer, `vibench setup`, `upgrade` and `uninstall --full` ask.
+                                     Ends with the command's exit code, 98 when it asks something else or says nothing
+                                     for 5 minutes
 """
 
 from __future__ import annotations  # macOS's own Python is 3.9
@@ -11,9 +13,12 @@ import json
 import os
 import pty
 import re
+import select
+import signal
 import subprocess
 import sys
 import time
+import uuid
 
 
 def problems(status: dict, version: str) -> list[str]:
@@ -54,37 +59,60 @@ def healthy(vibench: str, version: str) -> int:
         time.sleep(1)
 
 
+PASSWORD = str(uuid.uuid4())
+# What someone skipping everything optional answers. A question counts only at the end of the output: the same words can
+# be in a text above it.
+ANSWERS = [
+    (r'\[(y/N|Y/n)\] ', 'y'),
+    ('输入 uninstall 确认彻底卸载，其他输入取消：', 'uninstall'),
+    ('用户名（登录网页用）：', 'probe'),
+    ('密码（至少 8 个字符，输入不显示）：', PASSWORD),
+    ('再输一次（输入不显示）：', PASSWORD),
+    (r'3\) 先跳过  \[1\]：', '3'),
+    ('不用就直接回车：', ''),
+]
+SILENCE = 300
+
+
 def answer(tail: bytes) -> bytes | None:
-    """What to type when the output ends in `tail`: only at a question, never at the same words in the preview."""
-    if tail.endswith('输入 uninstall 确认彻底卸载，其他输入取消：'.encode()):
-        return b'uninstall\n'
-    if re.search(rb'\[(y/N|Y/n)\] $', tail):
-        return b'y\n'
-    return None
+    text = tail.decode(errors='ignore')
+    return next((reply.encode() + b'\r' for question, reply in ANSWERS if re.search(question + r'\Z', text)), None)
 
 
-def uninstall(vibench: str) -> int:
-    pid, terminal = pty.fork()
+def read(terminal: int) -> bytes | None:
+    """The next output, empty at the end, None after too long without any."""
+    if not select.select([terminal], [], [], SILENCE)[0]:
+        return None
+    try:
+        return os.read(terminal, 4096)
+    except OSError:  # the other side is closed
+        return b''
+
+
+def terminal(command: str) -> int:
+    print(f'$ {command}', flush=True)
+    pid, screen = pty.fork()
     if pid == 0:
-        os.execv(vibench, [vibench, 'uninstall', '--full'])
+        os.execv('/bin/zsh', ['zsh', '-lc', command])
     tail = b''
-    while True:
-        try:
-            data = os.read(terminal, 4096)
-        except OSError:  # the other side is closed
-            data = b''
-        if not data:
-            break
+    while data := read(screen):
         sys.stdout.buffer.write(data)
         sys.stdout.buffer.flush()
         tail = (tail + data)[-400:]
         reply = answer(tail)
         if reply:
-            os.write(terminal, reply)
+            os.write(screen, reply)
             tail = b''
-    return os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
+    if data is None:
+        print(f'\nnothing for {SILENCE} seconds after: {tail.decode(errors="ignore")[-120:]!r}')
+        os.killpg(pid, signal.SIGKILL)
+        os.waitpid(pid, 0)
+        return 98
+    code = os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
+    print(f'(exit code {code})')
+    return code
 
 
 if __name__ == '__main__':
     command, *args = sys.argv[1:]
-    sys.exit({'healthy': healthy, 'uninstall': uninstall}[command](*args))
+    sys.exit({'healthy': healthy, 'terminal': terminal}[command](*args))

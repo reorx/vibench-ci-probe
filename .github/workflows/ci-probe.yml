@@ -84,7 +84,7 @@ jobs:
 
       # WebKit too: test:build opens the hosted shell in the iPhone's engine.
       - name: Browsers
-        if: contains(fromJSON('["unit","stories","stories-package","hosted-e2e","web-build","pkg:packages/noise"]'), matrix.suite)
+        if: contains(fromJSON('["unit","unit-quiet","stories","stories-package","hosted-e2e","web-build","pkg:packages/noise"]'), matrix.suite)
         run: |
           options=()
           if [ "$RUNNER_OS" = Linux ]; then options+=(--with-deps); fi
@@ -111,6 +111,8 @@ jobs:
             case "$SUITE" in
               typecheck) pnpm typecheck ;;
               unit) pnpm test ;;
+              # The project's own mode for a busy machine: one package at a time, 20 minutes.
+              unit-quiet) pnpm test --quiet ;;
               stories) pnpm test:stories ;;
               # The same stories by the package's own command: without the 6-minute limit of the root command.
               stories-package) pnpm --dir apps/web test:stories ;;

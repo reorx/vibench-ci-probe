@@ -91,9 +91,9 @@ jobs:
           pnpm --dir apps/web exec playwright install "${options[@]}" chromium webkit
           pnpm --dir packages/noise exec playwright install chromium webkit
 
-      # deploy/hosted/cli.ts checks the archive with `uv run python deploy/hosted/remote.py`.
+      # deploy/hosted/cli.ts checks each archive with `uv run python deploy/hosted/remote.py`; test:deploy runs it too.
       - name: uv
-        if: matrix.suite == 'relay-build'
+        if: contains(fromJSON('["relay-build","deploy"]'), matrix.suite)
         run: |
           mise use --global uv@0.11
           mise reshim

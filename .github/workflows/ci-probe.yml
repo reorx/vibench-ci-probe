@@ -84,7 +84,7 @@ jobs:
 
       # WebKit too: test:build opens the hosted shell in the iPhone's engine.
       - name: Browsers
-        if: contains(fromJSON('["unit","unit-quiet","stories","stories-package","hosted-e2e","web-build","pkg:packages/noise"]'), matrix.suite)
+        if: contains(fromJSON('["unit","unit-quiet","stories","stories-package","hosted-e2e","web-build","linux-units","pkg:packages/noise"]'), matrix.suite)
         run: |
           options=()
           if [ "$RUNNER_OS" = Linux ]; then options+=(--with-deps); fi
@@ -201,6 +201,11 @@ jobs:
             short) several=(typecheck relay relay-slow relay-build release-build) ;;
             # The unit tests that need macOS.
             mac-only) several=(pkg:packages/home pkg:apps/e2e pkg:apps/cli pkg:apps/dispatcher) ;;
+            # The unit tests that passed every round on Linux.
+            linux-units)
+              for package in connection http noise prompts protocol test-kit work-report sessions; do several+=("pkg:packages/$package"); done
+              several+=(pkg:apps/web pkg:apps/relay)
+              ;;
           esac
           if [ "${#several[@]}" -gt 0 ]; then
             failed=0

@@ -93,7 +93,7 @@ jobs:
 
       # deploy/hosted/cli.ts checks each archive with `uv run python deploy/hosted/remote.py`; test:deploy runs it too.
       - name: uv
-        if: contains(fromJSON('["relay-build","deploy"]'), matrix.suite)
+        if: contains(fromJSON('["relay-build","deploy","short"]'), matrix.suite)
         run: |
           mise use --global uv@0.11
           mise reshim
@@ -182,13 +182,26 @@ jobs:
             show || return 1
             step 'done'
           }
-          SECONDS=0
-          set +e
-          run 2>&1 | tee "$RUNNER_TEMP/probe/output.log"
-          code=${PIPESTATUS[0]}
-          printf '{"suite":"%s","system":"%s","round":%s,"exit":%s,"seconds":%s}\n' "$SUITE" "$SYSTEM" "$ROUND" "$code" "$SECONDS" |
-            tee "$RUNNER_TEMP/probe/result.json"
+          measure() { # <folder>: runs $SUITE, keeps its output and result there
+            mkdir -p "$1"
+            SECONDS=0
+            run 2>&1 | tee "$1/output.log"
+            code=${PIPESTATUS[0]}
+            printf '{"suite":"%s","system":"%s","round":%s,"exit":%s,"seconds":%s}\n' "$SUITE" "$SYSTEM" "$ROUND" "$code" "$SECONDS" |
+              tee "$1/result.json"
+          }
           echo "slug=$(printf '%s-%s-%s' "$SUITE" "$SYSTEM" "$ROUND" | tr ':/' '--')" >> "$GITHUB_OUTPUT"
+          set +e
+          # macOS machines are scarce: the short suites one after another on one of them.
+          if [ "$SUITE" = short ]; then
+            failed=0
+            for SUITE in typecheck relay relay-slow relay-build release-build; do
+              measure "$RUNNER_TEMP/probe/$SUITE"
+              [ "$code" = 0 ] || failed=1
+            done
+            exit "$failed"
+          fi
+          measure "$RUNNER_TEMP/probe"
           exit "$code"
 
       - name: Collect logs

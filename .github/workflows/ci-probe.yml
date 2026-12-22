@@ -59,12 +59,12 @@ jobs:
 
       # Node, Bun and Caddy at mise.toml's versions. Not for the accept suite: a user's Mac has none of them.
       - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
-        if: matrix.suite != 'accept'
+        if: ${{ !startsWith(matrix.suite, 'accept') }}
         with:
           version: 2026.12.15
 
       - name: pnpm
-        if: matrix.suite != 'accept'
+        if: ${{ !startsWith(matrix.suite, 'accept') }}
         run: |
           npm install --global "$(node -p "require('./package.json').packageManager")"
           mise reshim
@@ -72,19 +72,19 @@ jobs:
           echo "PNPM_STORE=$(pnpm store path --silent)" >> "$GITHUB_ENV"
 
       - name: pnpm store cache
-        if: matrix.suite != 'accept'
+        if: ${{ !startsWith(matrix.suite, 'accept') }}
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ env.PNPM_STORE }}
           key: pnpm-${{ matrix.system }}-${{ hashFiles('pnpm-lock.yaml') }}
 
       - name: Install dependencies
-        if: matrix.suite != 'accept'
+        if: ${{ !startsWith(matrix.suite, 'accept') }}
         run: pnpm install --frozen-lockfile
 
       # WebKit too: test:build opens the hosted shell in the iPhone's engine.
       - name: Browsers
-        if: contains(fromJSON('["unit","stories","hosted-e2e","web-build"]'), matrix.suite)
+        if: contains(fromJSON('["unit","stories","stories-package","hosted-e2e","web-build","pkg:packages/noise"]'), matrix.suite)
         run: |
           options=()
           if [ "$RUNNER_OS" = Linux ]; then options+=(--with-deps); fi
@@ -112,6 +112,8 @@ jobs:
               typecheck) pnpm typecheck ;;
               unit) pnpm test ;;
               stories) pnpm test:stories ;;
+              # The same stories by the package's own command: without the 6-minute limit of the root command.
+              stories-package) pnpm --dir apps/web test:stories ;;
               hosted-e2e) pnpm --dir apps/e2e test:hosted ;;
               web-build) pnpm --dir apps/web test:build ;;
               relay-slow) pnpm --dir apps/relay test:slow ;;
@@ -119,7 +121,9 @@ jobs:
               relay) pnpm --dir apps/relay test ;;
               relay-build) relay_build ;;
               release-build) release_build ;;
-              accept) accept ;;
+              accept) accept 1.2.4 ;;
+              # From an older stable, e.g. accept:1.1.2, for an upgrade that migrates the database.
+              accept:*) accept "${SUITE#accept:}" ;;
               # One package's tests on its own: pkg:apps/server
               pkg:*) pnpm --dir "${SUITE#pkg:}" test ;;
               *) echo "unknown suite $SUITE"; return 2 ;;
@@ -146,7 +150,7 @@ jobs:
             launchctl list | grep com.vibench || true
           }
           accept() {
-            local old=1.2.4 new=1.2.5 bin="$HOME/.vibench/bin/vibench" password
+            local old=$1 new=1.2.5 bin="$HOME/.vibench/bin/vibench" password
             local base=https://github.com/reorx/vibench/releases/download
             step "public installer, $old, --no-setup"
             curl -fsSL https://vibench.dev/install.sh | sh -s -- --version "$old" --no-setup || return 1
@@ -192,7 +196,7 @@ jobs:
         run: |
           cp -R tmp/test-runs "$RUNNER_TEMP/probe/test-runs" 2>/dev/null || true
           cp -R apps/web/.vitest "$RUNNER_TEMP/probe/vitest" 2>/dev/null || true
-          if [ "${{ matrix.suite }}" = accept ]; then
+          if [ -d "$HOME/.vibench" ]; then
             cp -R "$HOME/.vibench/logs" "$RUNNER_TEMP/probe/vibench-logs" 2>/dev/null || true
             for job in server dispatcher; do launchctl print "gui/$(id -u)/com.vibench.$job" > "$RUNNER_TEMP/probe/$job.txt" 2>&1 || true; done
           fi

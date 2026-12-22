@@ -155,6 +155,10 @@ jobs:
           accept() {
             local old=$1 new=1.2.5 bin="$HOME/.vibench/bin/vibench" password
             local base=https://github.com/reorx/vibench/releases/download
+            if [ -x "$bin" ]; then
+              step 'remove what the last round installed'
+              "$bin" uninstall --purge-data --yes || return 1
+            fi
             step "public installer, $old, --no-setup"
             curl -fsSL https://vibench.dev/install.sh | sh -s -- --version "$old" --no-setup || return 1
             step 'setup with piped answers: account, skip the relay'
@@ -206,6 +210,8 @@ jobs:
             short) several=(typecheck relay relay-slow relay-build release-build) ;;
             # The unit tests that need macOS.
             mac-only) several=(pkg:packages/home pkg:apps/e2e pkg:apps/cli pkg:apps/dispatcher) ;;
+            # Two old versions on one machine: 1.1.2 has fewer migrations than 1.2.5, 1.2.4 as many.
+            accept-both) several=(accept:1.1.2 accept) ;;
             # Everything else a release checks on macOS, on one machine.
             mac-gates) several=(hosted-e2e web-build deploy) ;;
             # The unit tests that passed every round on Linux.

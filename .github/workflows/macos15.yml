@@ -17,7 +17,7 @@ on:
           {"system":"macos-26","scenarios":"upgrade"}]
       units:
         description: 'JSON array of machines: the packages whose tests a macos-15 machine runs one after another'
-        default: '["apps/server packages/sessions packages/coordinator apps/dispatcher"]'
+        default: '["apps/server","packages/sessions packages/coordinator apps/dispatcher"]'
       build_run:
         description: Take the packages of this earlier run instead of building them
         default: ''
@@ -120,7 +120,7 @@ jobs:
     if: inputs.units != '[]'
     name: macos-15, ${{ matrix.packages }}
     runs-on: macos-15
-    timeout-minutes: 60
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -148,20 +148,8 @@ jobs:
           PACKAGES: ${{ matrix.packages }}
           npm_config_script_shell: /bin/bash
         run: |
-          failed=0
-          for package in $PACKAGES; do
-            folder=$RUNNER_TEMP/logs/${package//\//-}
-            mkdir -p "$folder"
-            SECONDS=0
-            set +e
-            pnpm --dir "$package" test 2>&1 | tee "$folder/output.log"
-            code=${PIPESTATUS[0]}
-            set -e
-            [ "$code" = 0 ] || failed=1
-            printf '{"suite":"pkg:%s","system":"macos-15","round":1,"exit":%s,"seconds":%s}\n' "$package" "$code" "$SECONDS" |
-              tee "$folder/result.json"
-          done
-          exit "$failed"
+          read -ra packages <<< "$PACKAGES"
+          python3 -I .github/macos15/units.py "$RUNNER_TEMP/logs" "${packages[@]}"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:

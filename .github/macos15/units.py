@@ -32,12 +32,26 @@ def descendants(root: int) -> list[list[str]]:
     return found
 
 
+def stack(pid: str) -> str:
+    if sys.platform == 'darwin':
+        return subprocess.run(['sample', pid, '2'], capture_output=True, text=True).stdout[:20000]
+    # Linux: the state, wait channel and system call of each thread. The kernel may keep some of them to itself.
+    lines = []
+    for task in sorted(Path('/proc', pid, 'task').iterdir()):
+        for name in ('comm', 'stat', 'wchan', 'syscall'):
+            try:
+                lines.append(f'{task.name} {name}: {(task / name).read_text().strip()[:200]}')
+            except OSError as error:
+                lines.append(f'{task.name} {name}: {error.strerror}')
+    return '\n'.join(lines)
+
+
 def stop(child: subprocess.Popen, log: Path) -> None:
     """Writes down what its processes were doing, with the stack of the busiest one, and ends them."""
     below = sorted(descendants(child.pid), key=lambda row: -float(row[2]))
     text = '\n'.join(' '.join(row)[:200] for row in below)
     if below:
-        text += '\n' + subprocess.run(['sample', below[0][0], '2'], capture_output=True, text=True).stdout[:20000]
+        text += '\n' + stack(below[0][0])
     log.with_suffix('.hang.txt').write_text(text)
     for pid in [child.pid, *(int(row[0]) for row in below)]:
         try:

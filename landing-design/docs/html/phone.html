@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>在手机上用 · Vibench 文档</title>
+<meta name="description" content="手机能做什么、怎样用准入码加入中转、配对或换机，离开时 Mac 要怎样">
+<link rel="stylesheet" href="/docs/docs.css">
+<script defer src="/docs/docs.js"></script>
+</head>
+<body class="lp day">
+<header class="bar">
+  <div class="wrap">
+    <a class="wordmark" href="/">VIBENCH</a>
+    <nav>
+      <a href="/docs/">文档</a>
+      <a href="https://github.com/reorx/vibench">GitHub</a>
+      <a class="kb go sm" href="/#install">安装</a>
+    </nav>
+  </div>
+</header>
+<div class="wrap layout has-toc">
+  <aside class="site-nav">
+    <button aria-expanded="false" aria-controls="contents" hidden>目录</button>
+    <nav id="contents" aria-label="文档目录"><a href="/docs/">文档</a>
+<strong>上手</strong>
+<a href="/docs/install">安装</a>
+<a href="/docs/setup">第一次设置</a>
+<a href="/docs/first-coordinator">派第一件活</a>
+<a href="/docs/coordinator-ui">Coordinator 界面</a>
+<a href="/docs/how-it-works">它是怎么运转的</a>
+<a href="/docs/phone" aria-current="page">在手机上用</a>
+<strong>查阅</strong>
+<a href="/docs/privacy">隐私与数据</a>
+<a href="/docs/upgrade">升级</a>
+<a href="/docs/troubleshooting">出问题怎么办</a>
+<a href="/docs/glossary">术语表</a>
+<a href="/docs/uninstall">卸载与数据位置</a></nav>
+  </aside>
+  <main>
+    <article>
+      <h1>在手机上用</h1>
+      <p>手机上用的是同一个 Vibench，这页讲怎么接上、怎么开通知，以及离开 Mac 时要注意什么。</p>
+<h2 id="手机上能做什么">手机上能做什么</h2>
+<p>在手机上你可以回答 Coordinator 的提问、看进展、开新的工作，也能在 Coordinator 有事找你时收到通知，点开就能答。不用装 App：手机打开的是网页 <code>app.vibench.dev</code>，加到主屏幕后像 App 一样打开。手机上打开工作页默认看时间线，顶部有「进展」条，点右上角「查看全局」可打开左栏面板，详见<a href="/docs/coordinator-ui#在手机上的排布">Coordinator 界面</a>。</p>
+<h2 id="让-mac-加入中转">让 Mac 加入中转</h2>
+<p>只在 Mac 上用可以跳过。手机要连回来，先让 Mac 加入中转，再用手机扫码配对。已经加入的 Mac 重连时不用再填码，换手机也只需重新配对。</p>
+<p><strong>官方中转已开放申请</strong>（Vibench 1.2.5）。此前提交的旧申请仍由维护者人工核对，不会自动补发；手里已有有效的准入码或旧邀请码可以直接从第 3 步开始加入。</p>
+<ol>
+<li>在 Mac 本机网页打开设置向导第 4 步「手机」，或打开「登录与通知 → 连接新设备」，点「没有准入码？填写调查获取」进入<a href="/survey">调查页</a>。</li>
+<li>填写调查、勾选同意说明并留下邮箱，提交后系统会安排向你的邮箱发送准入码。查收邮件时请同时留意垃圾邮件（系统不保证每封邮件都能送达）。</li>
+<li>收到邮件后，复制完整的一行准入码，回到 Mac 本机网页填入「粘贴准入码」框，点「加入中转」。成功后继续<a href="#配对">配对</a>。</li>
+</ol>
+<p>官方中转最多容纳 300 台 Mac（300 台 Mac），<strong>加入中转时才占一个名额</strong>。满了以后，带着有效码加入会提示「中转已满」，这次不会用掉准入码，你的申请自动排队，轮到时会发邮件。想知道自己排第几，打开<a href="/survey">调查页</a>的「查看申请」，用申请邮箱收一个验证码，验证后能看到名次、两个期限，也能换码或继续排队，不用重填调查。排队名次可能变化。前 300 位符合条件的申请人在第一枚准入码的 7 天内优先，过期后转到普通队尾，换新码不恢复优先。轮到你时，名额为你保留 48 小时，超时会让给下一位。</p>
+<p>准入码与你的邮箱绑定，<strong>首次使用须在 7 天内、仅限本人为一台 Mac（主机）使用</strong>。<strong>请保密、不要转发</strong>，别人拿到可能先用掉。这台 Mac 重装或退出中转后可用原码重新加入，即使过了 7 天、中转已满也不用排队。重新加入会取代旧登记，手机需要重新配对。</p>
+<h3 id="从终端加入">从终端加入</h3>
+<p>也可以在 Mac 上新开终端运行这条命令，等提示出现后再粘贴（输入时不显示，不要把码写进命令参数）：</p>
+<pre><code class="language-sh">vibench relay join
+</code></pre>
+<h3 id="没收到邮件或加入失败">没收到邮件或加入失败</h3>
+<ul>
+<li><strong>先查垃圾邮件，再用「申请重发」</strong>：如果页面已显示「已收到申请」但几分钟后仍没收到邮件，请先检查垃圾邮件，也可以在回执页点「申请重发」。每次发信至少间隔 5 分钟，24 小时内最多 3 封；重发沿用同一枚有效码，不会延长 7 天有效期。</li>
+<li><strong>遇到发信限额或服务暂停</strong>：如果达到当日发信额度，或页面提示自动发信临时暂停，你的答卷可能已被保存但不会自动补发邮件；请稍后重新提交申请，或联系支持。如果浏览器里还开着旧版调查页，提交时提示更新，请先刷新页面、阅读新说明后再提交。</li>
+<li><strong>准入码过期</strong>：7 天内未使用的码会失效。打开<a href="/survey">调查页</a>的「查看申请」，用申请邮箱验证后换新码，不用重填调查；换码不恢复优先。</li>
+<li><strong>加入时出错</strong>：明确提示「准入码尚未发送」时，检查网络后再试。如果提示「加入结果未确认」，请再提交一次同一枚准入码。如果提示准入码已用过或已撤销，先检查本机状态，仍无法加入请联系维护者。</li>
+<li><strong>需要人工协助</strong>：一直收不到、怀疑未用码已泄露或需要核对旧申请时，请用申请邮箱写信给 <code>vibench-support@intake.llc</code>，请勿在邮件中附上准入码、配对链接、二维码或验证码。</li>
+</ul>
+<h3 id="更换-mac">更换 Mac</h3>
+<p>旧版用户请先升级并连上中转一次，让中转认出这台 Mac。若升级前已清除主机身份，或要更换 Mac，请用申请邮箱联系 <code>vibench-support@intake.llc</code>，由维护者撤销旧主机资格后再发新码。只在本机退出中转或卸载（包括 <code>vibench uninstall --full</code>）都不会释放原有中转名额，详见<a href="/docs/uninstall">卸载与数据位置</a>。</p>
+<h2 id="配对">配对</h2>
+<p>按这几步把 iPhone 连上 Mac（顺序别颠倒）：</p>
+<ol>
+<li>在 Mac 上打开配对二维码。可以在设置向导第 4 步里直接看，也可以去「登录与通知」页点「连接新设备」。在终端运行 <code>vibench pair-link</code> 或 <code>vibench relay pair-link</code> 也能打印链接和二维码。</li>
+<li>用 iPhone 相机扫码，在 Safari 打开页面后，先点「拷贝配对链接」（此时链接还没有用掉）。</li>
+<li>点 Safari 的分享按钮，选「添加到主屏幕」。</li>
+<li>从主屏幕打开 Vibench，点「通过链接配对」，粘贴刚才拷贝的链接，按提示在手机上登记一把通行密钥——以后手机就用这把通行密钥登录。</li>
+</ol>
+<p>二维码和配对链接 15 分钟内有效，而且只能用一次；过期了重新打开一个再扫。如果只图临时在浏览器里看，页面也提供了「仍在 Safari 里配对」，但不会带到主屏幕 App 里，也收不到通知。</p>
+<h2 id="iphone-要先加到主屏幕">iPhone 要先加到主屏幕</h2>
+<p>iPhone 上 Safari 和主屏幕 App 的存储是分开的：在 Safari 里配对的不会带到主屏幕 App 里，而且 iPhone 只给主屏幕上的 App 发通知。</p>
+<p>在主屏幕 App 里配对完成后，到「登录与通知」页点「在这台设备上接收通知」打开通知；如果在走设置向导第 4 步，还可以收一条测试通知确认生效。</p>
+<h2 id="离开时让-mac-开着">离开时让 Mac 开着</h2>
+<p>一切都在你的 Mac 上跑，手机只是连回来看和说话。Mac 关机或睡眠，Coordinator 就停了，手机也连不上，所以离开前让 Mac 开着、不睡眠。</p>
+<p>想确认这台 Mac 还有哪些条件没满足，在终端运行 <code>vibench status</code>：有未满足的条件（比如自动登录、不睡眠）时，末尾会以「要处理：」列出具体项；都满足时会显示「无人值守的条件都满足。」</p>
+<h2 id="传的内容谁看得到">传的内容谁看得到</h2>
+<p>手机和 Mac 之间端到端加密，中转只原样转发密文，看不到里面的内容；手机会记住 Mac 的公钥，对不上就拒绝连接。推送通知的内容同样加密后再经 Apple 等推送服务送达。详见<a href="/docs/privacy#中转看得到什么">隐私与数据</a>。</p>
+<h2 id="mac-升级前后">Mac 升级前后</h2>
+<p>平时不用手动操作：当新版网页改变了接口或隧道版本时，只要手机已有可用的离线网页，且上次与这台 Mac 匹配（接口和隧道版本一致）的记录未满 14 天，Mac 升级前手机会继续保留配套的旧网页；兼容的修复版则不限制，即使 Mac 还没升级也能直接更新网页。Mac 升级后，若对应的新网页已可用，手机下次打开会按版本状态自动切换到新网页并刷新。</p>
+<p>如果两边版本对不上，手机会整页提示原因和做法——Mac 旧了提示「这台 Mac 上的 Vibench 需要更新」，网页旧了提示「网页还没有这个版本」，混着提示「网页和 Mac 的版本对不上」，照页面上的提示处理即可。Mac 回滚到旧版且接口或隧道版本变了时，手机要等 Mac 再升级后才能用，Mac 上的浏览器不受影响。详见<a href="/docs/upgrade">升级</a>。</p>
+<p>如果遇到手机连不上、配对失败或版本提示仍无法解决，未配对页、配对失败页、存储故障页、断连提示、整页连接异常，以及版本不合提示的「详细信息」里都就地提供了「反馈问题」按钮（无需开启 Debug，也不要求先连回主机），可以直接生成公开模板或邮件私下排查摘要，复制后发给维护者。如果你还在使用 1.1.1 或更早版本，可按<a href="/docs/troubleshooting#还是不行">出问题怎么办 · 还是不行</a>手填反馈。</p>
+    </article>
+    <footer><nav aria-label="翻页"><a rel="prev" href="/docs/how-it-works"><small>上一篇</small>它是怎么运转的</a>
+<a rel="next" href="/docs/privacy"><small>下一篇</small>隐私与数据</a></nav></footer>
+  </main>
+  <aside class="toc" aria-label="本页目录">
+  <button type="button" class="toc-toggle" aria-expanded="false" aria-controls="page-toc"><span class="toc-label">本页目录</span><span class="toc-current"></span></button>
+  <nav id="page-toc" class="toc-nav">
+<a href="#手机上能做什么">手机上能做什么</a>
+<a href="#让-mac-加入中转">让 Mac 加入中转</a>
+<a href="#从终端加入" class="sub">从终端加入</a>
+<a href="#没收到邮件或加入失败" class="sub">没收到邮件或加入失败</a>
+<a href="#更换-mac" class="sub">更换 Mac</a>
+<a href="#配对">配对</a>
+<a href="#iphone-要先加到主屏幕">iPhone 要先加到主屏幕</a>
+<a href="#离开时让-mac-开着">离开时让 Mac 开着</a>
+<a href="#传的内容谁看得到">传的内容谁看得到</a>
+<a href="#mac-升级前后">Mac 升级前后</a>
+  </nav>
+</aside>
+</div>
+</body>
+</html>

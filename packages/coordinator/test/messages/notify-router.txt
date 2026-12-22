@@ -1,0 +1,10 @@
+Sent. The Router is woken for it. Keep working; if it responds, its message reaches you during your turn.
+
+Batch sent at 2026-12-01T10:00:00.000Z. One entry of the Thread, each between <entry-6brdx9> tags.
+
+<entry-6brdx9 id="E:5" kind="worker.message" from="builder" at="2026-12-01T10:00:00.000Z" expects="act">
+Sent mid-turn; the Worker kept working. If it needs a response, send it with message_worker.
+  finding {{x}}
+$&
+
+</entry-6brdx9>

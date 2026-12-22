@@ -1,0 +1,7 @@
+Name: other
+
+Router message:
+  hello
+  
+
+Use read_status, list and read when needed.

@@ -195,11 +195,17 @@ jobs:
           }
           echo "slug=$(printf '%s-%s-%s' "$SUITE" "$SYSTEM" "$ROUND" | tr ':/' '--')" >> "$GITHUB_OUTPUT"
           set +e
-          # macOS machines are scarce: the short suites one after another on one of them.
-          if [ "$SUITE" = short ]; then
+          # macOS machines are scarce: several suites one after another on one of them.
+          several=()
+          case "$SUITE" in
+            short) several=(typecheck relay relay-slow relay-build release-build) ;;
+            # The unit tests that need macOS.
+            mac-only) several=(pkg:packages/home pkg:apps/e2e pkg:apps/cli pkg:apps/dispatcher) ;;
+          esac
+          if [ "${#several[@]}" -gt 0 ]; then
             failed=0
-            for SUITE in typecheck relay relay-slow relay-build release-build; do
-              measure "$RUNNER_TEMP/probe/$SUITE"
+            for SUITE in "${several[@]}"; do
+              measure "$RUNNER_TEMP/probe/$(printf '%s' "$SUITE" | tr ':/' '--')"
               [ "$code" = 0 ] || failed=1
             done
             exit "$failed"

@@ -195,6 +195,11 @@ jobs:
           }
           echo "slug=$(printf '%s-%s-%s' "$SUITE" "$SYSTEM" "$ROUND" | tr ':/' '--')" >> "$GITHUB_OUTPUT"
           set +e
+          # Three setup tests of apps/cli name http://127.0.0.1:7897 as the Claude proxy, and the Dispatcher's launcher
+          # waits until something listens there: on the maintainer's Mac a proxy does, here this stands in for it.
+          if [ "$SUITE" = mac-only ]; then
+            python3 -m http.server 7897 --bind 127.0.0.1 --directory "$(mktemp -d)" > /dev/null 2>&1 &
+          fi
           # macOS machines are scarce: several suites one after another on one of them.
           several=()
           case "$SUITE" in

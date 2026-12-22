@@ -18,6 +18,8 @@ from pathlib import Path
 GROUP = 20
 GROUP_SECONDS = 240
 FILE_SECONDS = 90
+# Another limit for each test, in milliseconds: tells a test that is only slow here from one that fails.
+TEST_TIMEOUT = os.environ.get('TEST_TIMEOUT')
 
 
 def descendants(root: int) -> list[list[str]]:
@@ -63,10 +65,11 @@ def stop(child: subprocess.Popen, log: Path) -> None:
 
 def run(package: str, files: list[str], limit: int, log: Path) -> tuple[int | None, float]:
     """The exit code, None when the limit was hit, and the seconds."""
+    options = ['--timeout', TEST_TIMEOUT] if TEST_TIMEOUT else []
     started = time.monotonic()
     with log.open('w') as output:
         child = subprocess.Popen(
-            ['pnpm', '--dir', package, 'test', *files], stdout=output, stderr=subprocess.STDOUT
+            ['pnpm', '--dir', package, 'test', *files, *options], stdout=output, stderr=subprocess.STDOUT
         )
         try:
             code: int | None = child.wait(limit)

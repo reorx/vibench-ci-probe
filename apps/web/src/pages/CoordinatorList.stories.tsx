@@ -401,6 +401,61 @@ export const StartEscape: Story = {
   },
 };
 
+/** c-search on today's clock: ended there, it is within the last seven days, which the list still has. */
+function endingWorld(): World {
+  const made = listWorld();
+  made.coordinators!.find((each) => each.id === 'c-search')!.demo.now = new Date();
+  return made;
+}
+
+export const EndCurrent: Story = {
+  name: '在列表里结束打开着的这个：确认不被左栏裁掉，留在这一页变成只读，行留在原处',
+  beforeEach: () => {
+    openAlready();
+    const { now } = Date;
+    return () => {
+      Date.now = now;
+    };
+  },
+  parameters: { world: endingWorld() },
+  play: async ({ canvasElement }) => {
+    const page = parts(canvasElement);
+    const thread = await page.thread();
+    const row = await page.row(/Issue 全文搜索.*vibench/);
+    const list = within(page.inList().getByRole('region', { name: '进行中的 Coordinator' }));
+    const titles = () => list.getAllByRole('link').map((each) => each.getAttribute('title'));
+    const before = titles();
+    const { key } = storyRouter.current!.state.location;
+
+    await userEvent.click(list.getByRole('button', { name: '「Issue 全文搜索」的操作' }));
+    await userEvent.click(await page.inList().findByRole('menuitem', { name: '结束' }));
+    const asked = await page.inList().findByRole('dialog', { name: '结束「Issue 全文搜索」？' });
+    // Wider than the column: all of it is in front of the Thread.
+    const box = asked.getBoundingClientRect();
+    await expect(box.right).toBeGreaterThan(page.list()!.getBoundingClientRect().right);
+    for (const [x, y] of [
+      [box.left + 4, box.top + 14],
+      [box.right - 4, box.top + 14],
+      [box.right - 4, box.bottom - 14],
+    ] as const)
+      await expect(asked.contains(document.elementFromPoint(x, y))).toBe(true);
+    // A click here does not bring the real pointer over the list, which gives the row up after three seconds.
+    const pressed = Date.now();
+    Date.now = () => pressed;
+    await userEvent.click(within(asked).getByRole('button', { name: '结束' }));
+
+    await expect(await within(thread).findByText('已经 end，只能看', undefined, LONG)).toBeVisible();
+    await expect(await list.findByRole('button', { name: '重新打开' })).toBeVisible();
+    // Ended by the mouse, nothing in the list has the keyboard's focus: that would keep the row there for good.
+    await expect(page.list()!.querySelector(':focus-visible')).toBeNull();
+    await expect(row).toHaveTextContent('刚刚结束');
+    await expect(row).toHaveAttribute('aria-current', 'true');
+    await expect(titles()).toEqual(before);
+    await expect(storyRouter.current!.state.location.key).toBe(key);
+    await expect(address()).toBe(paths.coordinator('c-search'));
+  },
+};
+
 export const ReadFails: Story = {
   name: '一个部分读不到，另一个照常；重试后都有',
   beforeEach: openAlready,

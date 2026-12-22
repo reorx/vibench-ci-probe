@@ -91,6 +91,7 @@ const SetupGuidePage = lazyPages(
   () => import('@/features/setup-guide/SetupGuidePage.tsx'),
   <CoordinatorLoading />,
 )('SetupGuidePage');
+const ModelsPage = lazyPages(() => import('@/pages/ModelsPage.tsx'), <CoordinatorLoading />)('ModelsPage');
 const StoragePage = lazyPages(() => import('@/pages/StoragePage.tsx'), <CoordinatorLoading />)('StoragePage');
 const WorkReportPage = lazyPages(() => import('@/pages/WorkReportPage.tsx'), <CoordinatorLoading />)('WorkReportPage');
 const WorkReportPublishPage = lazyPages(
@@ -188,6 +189,7 @@ export const routes: RouteObject[] = [
           { path: 'coordinators/:coordinatorId/report', Component: WorkReportPage },
           { path: 'coordinators/:coordinatorId/report/publish', Component: WorkReportPublishPage },
           { path: 'welcome', Component: SetupGuidePage },
+          { path: 'models', Component: ModelsPage },
           { path: 'storage', Component: StoragePage },
           { path: '*', Component: NotFoundPage },
         ],

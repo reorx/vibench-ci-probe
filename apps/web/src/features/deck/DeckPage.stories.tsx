@@ -1,6 +1,7 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import { expect, userEvent, waitFor, within } from 'storybook/test';
 import { paths } from '@/app/paths.ts';
+import { COMMUNITY_URL } from '@/components/community.tsx';
 import { questionGroup, routerCall, worker, working } from '@/storybook/coordinator/build.ts';
 import { freshCoordinator } from '@/storybook/coordinator/home-demo.ts';
 import { holdFile } from '@/storybook/fake-server/files.ts';
@@ -8,6 +9,7 @@ import { guideOf } from '@/storybook/fake-server/setup-guide.ts';
 import { agentDirectory, agentPresets, ago, issue, project, session, world } from '@/storybook/fixtures.ts';
 import { storyRouter } from '@/storybook/route.ts';
 import { queryKeys } from '@/lib/query-keys.ts';
+import { readsAndEditsMarkdown } from '@/storybook/issue-markdown.ts';
 import { queryClient, server } from '@/storybook/runtime.ts';
 import { coordinatorWorld } from '@/storybook/scenes/coordinators.ts';
 import { DeckPage } from './DeckPage.tsx';
@@ -551,6 +553,16 @@ export const Drawer: Story = {
   },
 };
 
+export const DrawerMarkdown: Story = {
+  name: '抽屉里描述和评论按 Markdown 画，点描述改原文',
+  parameters: { url: paths.deck(selected) },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    await userEvent.click(await canvas.findByRole('button', { name: /^打开 #236 / }));
+    await readsAndEditsMarkdown(await canvas.findByRole('dialog', { name: 'Issue 详情' }));
+  },
+};
+
 export const DrawerDependencies: Story = {
   name: '编辑正文时按编号添加依赖，取消正文后仍可撤销依赖',
   parameters: { url: paths.deck(selected) },
@@ -657,6 +669,90 @@ export const Menu: Story = {
     await waitFor(() => expect(trigger).toHaveFocus());
     await userEvent.keyboard('{Enter}');
     await expect(await canvas.findByRole('menuitem', { name: '退出登录' })).toBeVisible();
+    const items = canvas.getAllByRole('menuitem');
+    const community = canvas.getByRole('menuitem', { name: /^Discord 社区/ });
+    await expect(community).toHaveAttribute('href', COMMUNITY_URL);
+    await expect(community).toHaveAttribute('target', '_blank');
+    await expect(items.indexOf(community)).toBe(items.indexOf(canvas.getByRole('menuitem', { name: '反馈问题' })) - 1);
+  },
+};
+
+/** One nobody works on, and one that only looks so: it waits for a reminder. */
+const quiet = (id: string, title: string, minutes: number) => {
+  const row = freshCoordinator(
+    id,
+    selected,
+    'dev_local',
+    { project: 'vibench', device: 'Atlas', cwd: '~/code/vibench' },
+    new Date(fromSearch(minutes)),
+  );
+  row.script = 'none';
+  row.demo.work.title = title;
+  // Ended now: 最近结束的 lists the last seven days.
+  row.demo.now = new Date();
+  return row;
+};
+const reminded = quiet('c-ci', '等 CI 修好再合并', -200);
+reminded.demo.reminders = [
+  { id: 'R1', dueAt: '2026-12-23T01:30:00.000Z', text: '看 CI 修好没有', createdAt: reminded.createdAt },
+];
+
+export const EndRow: Story = {
+  name: '在列表里结束：没在做事的直接结束，留在原处能重新打开；会打断事情的先确认',
+  parameters: {
+    url: paths.deck(),
+    world: { ...populated, coordinators: [...populated.coordinators!, quiet('c-docs', '整理 API 文档', -100), reminded] },
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    const list = within(await canvas.findByRole('region', { name: '进行中的 Coordinator' }));
+    const more = (title: string) => list.findByRole('button', { name: `「${title}」的操作` });
+    const titles = () => list.getAllByRole('link').map((row) => row.getAttribute('title'));
+    const ends = () => server.coordinatorWrites.filter(({ call }) => call === 'end').map(({ id }) => id);
+    const chooseEnd = async (title: string) => {
+      (await more(title)).focus();
+      await userEvent.keyboard('{Enter}');
+      await waitFor(() => expect(canvas.getByRole('menuitem', { name: '结束' })).toHaveFocus());
+      await userEvent.keyboard('{Enter}');
+    };
+
+    // By the keyboard alone: the focus goes from ⋯ to 重新打开 in the same place, and back.
+    await more('整理 API 文档');
+    const before = titles();
+    const row = list.getByRole('link', { name: /整理 API 文档/ });
+    await chooseEnd('整理 API 文档');
+    const again = await list.findByRole('button', { name: '重新打开' });
+    await waitFor(() => expect(again).toHaveFocus());
+    await expect(row).toHaveTextContent('刚刚结束');
+    await expect(titles()).toEqual(before);
+    await expect(ends()).toEqual(['c-docs']);
+    await userEvent.keyboard('{Enter}');
+    await waitFor(async () => expect(await more('整理 API 文档')).toHaveFocus());
+    await expect(row).not.toHaveTextContent('刚刚结束');
+    await expect(titles()).toEqual(before);
+
+    await chooseEnd('搜索的性能基线');
+    const asked = await canvas.findByRole('dialog', { name: '结束「搜索的性能基线」？' });
+    await expect(asked).toHaveTextContent('还有 1 个 Worker 在工作，会被停下：bench。');
+    await waitFor(() => expect(within(asked).getByRole('button', { name: '结束' })).toHaveFocus());
+    await userEvent.tab({ shift: true });
+    await expect(within(asked).getByRole('button', { name: '取消' })).toHaveFocus();
+    await userEvent.keyboard('{Enter}');
+    await waitFor(async () => expect(await more('搜索的性能基线')).toHaveFocus());
+    await expect(canvas.queryByRole('dialog')).toBeNull();
+
+    // What it is doing cannot be read: it is not ended, and says why.
+    server.world.answers.getCoordinator = { fail: { status: 500, code: 'internal_error', message: '服务器出错' } };
+    await chooseEnd('等 CI 修好再合并');
+    await expect(await list.findByRole('alert')).toHaveTextContent('结束没成功：服务器出错');
+    delete server.world.answers.getCoordinator;
+    await chooseEnd('等 CI 修好再合并');
+    await expect(await canvas.findByRole('dialog')).toHaveTextContent(/的提醒不会响：「看 CI 修好没有」/);
+    await expect(list.queryByRole('alert')).toBeNull();
+    await userEvent.keyboard('{Escape}');
+    await waitFor(() => expect(canvas.queryByRole('dialog')).toBeNull());
+    await expect(titles()).toEqual(before);
+    await expect(ends()).toEqual(['c-docs']);
   },
 };
 

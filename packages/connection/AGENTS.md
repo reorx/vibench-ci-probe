@@ -33,4 +33,4 @@ plan 里的内嵌预览也用它（`kb/plans/2026-11-14-plan-artifact-links/inli
 
 **property test**（`test/*.property.test.ts`，fast-check）：附件名与占位符、隧道帧编解码「对任何输入都成立」的规则用生成的输入来试，例子仍写在普通测试里。平时用固定种子（`test/support/property.ts`），每次输入相同，失败就是代码的问题。改 `src/attachments.ts` 或 `src/tunnel.ts` 时另跑一次 `VIBENCH_PROPERTY_RUNS=5000 pnpm test test/<文件>.property.test.ts`（新种子，几秒）；它打印出的反例写成普通测试里的一个例子，再把生成器放宽到固定种子也找得到。新增「再做一次不变」「编码再解码相同」「结果总在上限以内」这类规则时，加一条 property，并故意改坏一次代码确认它会失败。
 
-中转与稳定版共用同一个外层协议。只加可选字段，不直接改 `RELAY_PROTOCOL`。稳定版会严格校验回复，不能给旧客户端发它不认识的字段。`fixtures/stable-relay.ts` 冻结现行稳定版的消息和回复解析规则，首次发布前用当前样例。只在发布稳定版时更新，改协议时保留它，跑 `apps/relay/test/network.test.ts`。
+中转与稳定版共用同一个外层协议。只加可选字段，不直接改 `RELAY_PROTOCOL`。稳定版会严格校验回复，不能给旧客户端发它不认识的字段。`fixtures/stable-relay.ts` 冻结现行稳定版的消息和回复解析规则，`stableVersion` 写它覆盖到哪一版。只在发布稳定版后更新：对照那一版的 `src/relay.ts` 补上新的消息和错误码，旧的保留，再改 `stableVersion`，没登记时 `pnpm release cut` 会拒绝切下一版。改协议时不动它，跑 `apps/relay/test/network.test.ts`。

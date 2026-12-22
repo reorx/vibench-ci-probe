@@ -2,7 +2,7 @@ import { expect, it } from '@vibench/test-kit';
 import { CoordinatorsError } from '../src/index.ts';
 import { directWorld, NAME } from './support/direct.ts';
 import { FakeDeviceFiles, FakeFiles } from './support/files.ts';
-import { expectNoLeak, routerSees } from './support/leak.ts';
+import { expectNoLeak, neighbour, routerSees } from './support/leak.ts';
 import { fc, runs } from './support/property.ts';
 
 // The user speaking to the Router and to a Worker, with files and without, files arriving or not, words
@@ -111,6 +111,7 @@ it('the user’s words are given once or cancelled, whatever happens in between'
       for (const places of Object.values(placed)) expect(places).toEqual([...places].sort((a, b) => a - b));
       const gone = said.filter((message) => message.cancelled);
       cancelledInAll += gone.length;
+      await neighbour(t);
       expectNoLeak(
         [
           ...inputs.map((text, n) => ({ where: `the Worker’s input ${n + 1}`, text })),

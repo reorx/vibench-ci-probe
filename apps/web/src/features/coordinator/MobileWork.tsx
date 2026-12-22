@@ -219,17 +219,19 @@ export function MobileActions({ work, mobile, now }: { work: CoordinatorWork; mo
       )}
       {flag && (
         <div className="mob-flag">
-          <button
-            type="button"
-            className="mob-flag-collapse"
-            aria-label={`收起 F${flag.n} 详情`}
-            onClick={mobile.collapseFlag}
-          >
-            收起
-          </button>
-          <strong>
-            F{flag.n}　{flag.title}
-          </strong>
+          <div className="mob-flag-head">
+            <strong>
+              F{flag.n}　{flag.title}
+            </strong>
+            <button
+              type="button"
+              className="mob-flag-collapse"
+              aria-label={`收起 F${flag.n} 详情`}
+              onClick={mobile.collapseFlag}
+            >
+              收起
+            </button>
+          </div>
           <p>{flag.impact}</p>
           {flag.state && <p className="mob-flag-state">{flag.state}</p>}
           <small>

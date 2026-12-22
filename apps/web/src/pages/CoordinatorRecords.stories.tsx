@@ -3,7 +3,18 @@ import { playCoordinator } from '@/storybook/fake-server/coordinators.ts';
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import { expect, userEvent, waitFor, within } from 'storybook/test';
 import { paths } from '@/app/paths.ts';
-import { flag, question, routerReply, userSays } from '@/storybook/coordinator/build.ts';
+import {
+  artifact,
+  flag,
+  idle,
+  question,
+  routerReply,
+  task,
+  userSays,
+  worker,
+  workerReply,
+  workerSubmit,
+} from '@/storybook/coordinator/build.ts';
 import { storyRouter } from '@/storybook/route.ts';
 import { coordinatorWorld } from '@/storybook/scenes/coordinators.ts';
 import { CoordinatorsPage } from './CoordinatorsPage.tsx';
@@ -17,12 +28,19 @@ function recordsWorld() {
       ? {
           ...task,
           dependsOn: [2],
-          content: '按相关度排序，分数相同的结果按最近更新时间排序。',
+          content:
+            '按相关度排序，分数相同的结果按最近更新时间排序。\n\n**完成标准**\n- `GET /api/search` 返回排好序的结果\n- 空关键词返回空列表',
         }
       : task,
   );
   work.flags = [
-    { ...work.flags[0]!, state: '等待确认编译选项', links: ['T3'], blocking: true },
+    {
+      ...work.flags[0]!,
+      state:
+        '等待确认编译选项，**先不要升级 node**。你在终端里运行：\n\n1. `node -p process.versions.sqlite`，看 SQLite 的版本\n2. 把输出原样发回来\n\n已经核对过：\n1）Server 用的是 Bun 自带的 SQLite\n2）测试机上的版本是 3.46',
+      links: ['T3'],
+      blocking: true,
+    },
     flag(2, '测试库缺少样本', { status: 'closed', state: '已补齐样本' }),
   ];
   work.questions = [
@@ -55,6 +73,108 @@ const dismissed = () => waitFor(() => expect(page().queryByRole('dialog')).toBeN
 
 export const Browse: Story = { name: '查看三类记录和关联问题' };
 
+function approvalWorld() {
+  const world = coordinatorWorld();
+  const { work } = world.coordinators!.find((row) => row.id === 'c-search')!.demo;
+  const at = '2026-12-03T07:16:00.000Z';
+  const proof = artifact(1, '搜索结果核对记录', {
+    name: 'search.md',
+    mime: 'text/markdown',
+    worker: 'check',
+    entry: 2,
+    turnEndEntry: 3,
+  });
+  world.coordinatorTexts = { [proof.fileId]: '# 搜索结果核对记录\n核对了 30 个查询，排序与预期一致。' };
+  work.status = { goal: '让搜索结果按相关度排序', summary: null, next: null, updatedAt: at };
+  work.flags = [];
+  work.questions = [];
+  work.decisions = [];
+  work.workers = [
+    worker('search-api', idle(at)),
+    worker('check', idle(at), { role: 'verify', independentCheck: true }),
+  ];
+  work.artifacts = [proof];
+  work.tasks = [
+    task(1, '按相关度排列结果', {
+      status: 'done',
+      workers: ['search-api', 'check'],
+      approvalEntry: 3,
+      approval: { kind: 'independent', by: 'check', staleSince: 4 },
+      evidence: ['A1-1'],
+    }),
+    task(2, '分数相同时按时间排序', {
+      status: 'done',
+      approvalEntry: 4,
+      approval: { kind: 'self', by: 'search-api', staleSince: null },
+    }),
+    task(3, '确定搜索范围', {
+      status: 'done',
+      approvalEntry: 1,
+      approval: { kind: 'user', by: null, staleSince: null },
+    }),
+  ];
+  const checked = workerReply(3, at, 'check', '核对了 30 个查询，排序与预期一致。', { inBatch: 1 });
+  work.entries = [
+    userSays(1, at, '搜索范围就按这版来。', 1),
+    workerSubmit(2, at, 'check', ['A1-1']),
+    {
+      ...checked,
+      content: { ...checked.content, artifacts: [{ id: 'A1-1', title: proof.title, path: proof.path }] },
+    } as typeof checked,
+    workerReply(4, at, 'search-api', '补了相同分数时的排序，测试通过。', { inBatch: 1 }),
+    routerReply(5, at, 1, '搜索排序已经更新。'),
+  ];
+  work.blocks = [{ n: 1, state: 'done' }];
+  return world;
+}
+
+async function finishedTasks() {
+  const tasks = within(await page().findByRole('region', { name: 'Tasks' }));
+  await userEvent.click(tasks.getByRole('button', { name: /已完成 3/ }));
+  return tasks;
+}
+
+export const Approval: Story = {
+  name: '已完成的 Task 展示认可来源、证据和后续改动',
+  parameters: { world: approvalWorld() },
+  play: async () => {
+    const tasks = await finishedTasks();
+    await userEvent.click(tasks.getByRole('button', { name: /你认可的/ }));
+    expect(await dialog('Task T3')).toHaveTextContent('没有留证据');
+    await userEvent.keyboard('{Escape}');
+    await dismissed();
+    expect(tasks.getByRole('button', { name: /实现者自己验的/ })).toHaveTextContent('search-api');
+    await userEvent.click(tasks.getByRole('button', { name: /独立验证/ }));
+    const detail = await dialog('Task T1');
+    expect(detail).toHaveTextContent('独立验证 · check');
+    await userEvent.click(within(detail).getByRole('button', { name: /认可之后又有改动/ }));
+    await waitFor(() => expect(document.activeElement).toHaveAttribute('data-anchor', '4'));
+    await userEvent.click(tasks.getByRole('button', { name: /独立验证/ }));
+    await userEvent.click(within(await dialog('Task T1')).getByRole('button', { name: /A1-1/ }));
+    const viewer = await page().findByRole('dialog', { name: '搜索结果核对记录' });
+    await userEvent.click(within(viewer).getByRole('button', { name: 'check' }));
+    await dismissed();
+  },
+};
+
+export const PhoneApproval: Story = {
+  name: '手机从 Task 打开证据，返回详情，再定位到认可后的回合',
+  globals: { viewport: { value: 'phone', isRotated: false } },
+  parameters: { world: approvalWorld() },
+  play: async () => {
+    await userEvent.click(await page().findByRole('button', { name: '查看全局' }));
+    const tasks = await finishedTasks();
+    await userEvent.click(tasks.getByRole('button', { name: /独立验证/ }));
+    const detail = within(await dialog('Task T1'));
+    await userEvent.click(detail.getByRole('button', { name: /A1-1/ }));
+    await waitFor(() => expect(document.querySelector('[data-viewer-head]')).toHaveTextContent('搜索结果核对记录'));
+    await storyRouter.current!.navigate(-1);
+    await userEvent.click(within(await dialog('Task T1')).getByRole('button', { name: /认可之后又有改动/ }));
+    await page().findByRole('button', { name: '查看全局' });
+    await waitFor(() => expect(document.activeElement).toHaveAttribute('data-anchor', '4'));
+  },
+};
+
 export const StatusList: Story = {
   name: '左栏的 Status 是列表，编号没有下划线，折着也能点开',
   play: async () => {
@@ -78,12 +198,26 @@ export const StatusList: Story = {
   },
 };
 
+/** The arrow stands beside the first row only. `below`: there are words under that row, as wide as the block. */
+function arrowBeside(first: Element, arrow: HTMLElement, below: boolean) {
+  const block = arrow.closest('.mob-progress')!;
+  const words = block.querySelector('.st-md')!.getBoundingClientRect();
+  const { left } = arrow.getBoundingClientRect();
+  expect(first.getBoundingClientRect().right).toBeLessThanOrEqual(left);
+  if (!below) return;
+  const { paddingLeft, paddingRight } = getComputedStyle(block);
+  expect(words.width).toBeCloseTo(block.clientWidth - parseFloat(paddingLeft) - parseFloat(paddingRight), 0);
+}
+
 export const PhoneStatus: Story = {
-  name: '手机顶上的下一步是列表，先显示两行，编号能点开',
+  name: '手机顶上的下一步是列表，先显示两行，用满宽度，编号能点开',
   globals: { viewport: { value: 'phone', isRotated: false } },
   play: async () => {
     const progress = within(await page().findByRole('region', { name: '进展' }));
-    await userEvent.click(await progress.findByRole('button', { name: '展开全文' }));
+    const more = await progress.findByRole('button', { name: '展开全文' });
+    arrowBeside(more, progress.getByRole('button', { name: '收起进展' }), true);
+    await userEvent.click(more);
+    arrowBeside(more, progress.getByRole('button', { name: '收起进展' }), true);
     expect(progress.getAllByRole('listitem')).toHaveLength(3);
     const ref = progress.getByRole('button', { name: '查看 T4' });
     expect(getComputedStyle(ref).textDecorationLine).toBe('none');
@@ -92,6 +226,11 @@ export const PhoneStatus: Story = {
     await storyRouter.current!.navigate(-1);
     await dismissed();
     await userEvent.click(progress.getByRole('button', { name: '显示摘要' }));
+    await progress.findByRole('button', { name: '展开全文' });
+    await userEvent.click(progress.getByRole('button', { name: '收起进展' }));
+    const unfold = await progress.findByRole('button', { name: '展开进展' });
+    arrowBeside(document.querySelector('.mob-progress .st-md')!, unfold, false);
+    await userEvent.click(unfold);
     await progress.findByRole('button', { name: '展开全文' });
   },
 };
@@ -109,7 +248,10 @@ export const Records: Story = {
     await userEvent.keyboard('{Escape}');
     await dismissed();
     await userEvent.click(side.getByRole('button', { name: /node 的 SQLite 版本不明/ }));
-    expect(await dialog('Flag F1')).toHaveTextContent('等待确认编译选项');
+    const flagDetail = await dialog('Flag F1');
+    expect(flagDetail).toHaveTextContent('等待确认编译选项');
+    expect(within(flagDetail).getAllByRole('listitem')).toHaveLength(2);
+    expect(within(flagDetail).getByText('先不要升级 node').tagName).toBe('STRONG');
     await userEvent.click(page().getByRole('button', { name: '关闭详情' }));
     await dismissed();
     await userEvent.click(side.getByRole('button', { name: /Server：搜索接口和排序/ }));

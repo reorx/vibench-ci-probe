@@ -453,8 +453,11 @@ export function formatSummary(i: Inspection, db?: string, deviceDb?: string): st
   if (replied !== i.attempts.length) out.push(`  回复了的 ${replied} 次`);
 
   out.push('', `Question：${i.questions.length} 个`);
+  const entryTimes = new Map(i.entries.map((e) => [e.seq, e.at]));
   for (const q of i.questions) {
-    const waited = q.status === 'open' ? '还在等' : `等了 ${span(q.createdAt, q.statusSince)}`;
+    const sent = q.askedEntry !== q.proposedEntry;
+    const askedAt = sent && q.proposedEntry != null ? (entryTimes.get(q.askedEntry) ?? q.createdAt) : q.createdAt;
+    const waited = !sent ? '还没发给你' : q.status === 'open' ? '还在等' : `等了 ${span(askedAt, q.statusSince)}`;
     const answer =
       q.status === 'skipped'
         ? '，没回答'
@@ -463,7 +466,7 @@ export function formatSummary(i: Inspection, db?: string, deviceDb?: string): st
           : '';
     const cancelled = q.status === 'cancelled' ? `，${q.cancelledBy} 取消：${q.cancelReason ?? ''}` : '';
     out.push(
-      `  Q${q.n} ${q.status}  ${time(q.createdAt)} 提于 E:${q.askedEntry}${q.forWorker ? `（为 ${q.forWorker}）` : ''}，${waited}${answer}${cancelled}`,
+      `  Q${q.n} ${q.status}  ${time(askedAt)} 提于 E:${q.askedEntry}${q.forWorker ? `（为 ${q.forWorker}）` : ''}，${waited}${answer}${cancelled}`,
     );
     out.push(`     ${q.question}`);
   }

@@ -226,6 +226,7 @@ describe('14 · what a channel can reach', () => {
     expect((await device.request('/api/auth/methods', 'GET', undefined, forged)).json).toMatchObject({
       ingress: 'tunnel',
       password: false,
+      accountMissing: false,
     });
     expect((await device.request('/api/auth/me', 'GET', undefined, forged)).status).toBe(401);
     const local = await fetch(`${h.local}/api/auth/login`, {

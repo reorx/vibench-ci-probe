@@ -1,6 +1,10 @@
 import { assembleOverview } from '../src/lib/coordinator-sync.ts';
 import { describe, expect, it } from 'vitest';
 import { fc } from '../../../packages/connection/test/support/property.ts';
+import type { AssistantTextItem, CoordinatorSearchInput, CoordinatorSearchResponse } from '../src/lib/api/types.ts';
+import { myMessages } from '../src/lib/coordinator-my-messages.ts';
+import { SEARCHED_TOOLS, wordRanges } from '../src/lib/coordinator-search.ts';
+import type { ThreadEntry } from '../src/lib/coordinator-thread.ts';
 import type { World } from '../src/storybook/fake-server.ts';
 import { FakeServer } from '../src/storybook/fake-server.ts';
 import { questionMaterials } from '../src/storybook/coordinator/project.ts';
@@ -10,14 +14,23 @@ import {
   flag,
   idle,
   itemsOf,
+  overviewWritten,
   question,
+  refusedCall,
   routerCall,
   routerReply,
+  systemEvent,
+  userAnswers,
+  userGroupAnswers,
+  userMentions,
+  userOverview,
   userRecap,
   userSays,
   userTalks,
   worker,
+  workerMessage,
   workerReply,
+  workerWrite,
   working,
 } from '../src/storybook/coordinator/build.ts';
 import { freshCoordinator } from '../src/storybook/coordinator/home-demo.ts';
@@ -153,6 +166,341 @@ it('任意几份文件的各版、旧的裸编号和题目里写的编号：真�
       },
     ),
   );
+});
+
+describe('搜索历史：真实的 searchHistory 和假 Server', () => {
+  const module = (path: string) => import(new URL(path, import.meta.url).pathname);
+  /**
+   * The real search over these entries and what the Workers wrote: what the database lets through is judged again
+   * there, so it gets them all. What it reads of them is told by the columns; the words in the sessions are found
+   * by the sessions' own package, whose test has the rule.
+   */
+  async function real(entries: readonly ThreadEntry[], input: CoordinatorSearchInput, wrote: readonly AssistantTextItem[] = []) {
+    const { searchHistory } = await module('../../../packages/coordinator/src/search.ts');
+    const { searchHitView } = await module('../../server/src/domain/coordinator-views.ts');
+    const rows = [...entries]
+      .sort((a, b) => b.seq - a.seq)
+      .map((entry) => ({
+        ...entry,
+        ...entry.placement,
+        sessionId: entry.session?.id ?? null,
+        turn: entry.turn ?? null,
+        content: { ...entry.content, ...(entry.attachments && { attachments: entry.attachments }) },
+      }));
+    const read = (all: () => unknown[]) => {
+      const query = { from: () => query, where: () => query, orderBy: () => query, all };
+      return query;
+    };
+    const db = {
+      select: (columns: object) =>
+        read(() =>
+          'name' in columns ? REGISTERED : 'content' in columns ? rows : rows.filter((row) => row.kind === 'worker.turn_end'),
+        ),
+    };
+    const sessions = {
+      said: (ids: string[], words: string[]) =>
+        wrote.flatMap((item) =>
+          item.kind === 'assistant_text' &&
+          ids.includes(item.sessionId) &&
+          words.every((word) => wordRanges(item.text, word).length > 0)
+            ? [{ sessionId: item.sessionId, id: item.id, turn: item.turn ?? null, at: item.createdAt, text: item.text }]
+            : [],
+        ),
+    };
+    const deck = entries.find((entry) => entry.deckStart)?.deckStart;
+    const start = deck && { seq: deck.firstSeq, userTextStart: deck.userTextStart };
+    // As the Server answers (domain/coordinators.ts): what else the package tells is not in the response.
+    const { hits, totals, before } = searchHistory(db, sessions, { coordinatorId: ID, input, start });
+    return { hits: hits.map(searchHitView), totals, before } as CoordinatorSearchResponse;
+  }
+
+  const words = fc
+    .array(fc.constantFrom('文档站', '文档', 'Index', 'INDEX', ' ', '\n', '**', '"', '\\', '😀', '好', 'Q1'), { maxLength: 8 })
+    .map((parts) => parts.join(''));
+  // Several words, some of them inside others: which place counts when they overlap must agree too.
+  const query = fc.oneof(
+    fc.constant(''),
+    words,
+fc.array(fc.constantFrom('文档', '文档站', '档站', 'dex', 'Index', '**', '"'), { maxLength: 4 }).map((each) => each.join(' ')),
+  );
+  const long = fc.tuple(words, fc.nat(400), words).map(([a, n, b]) => a + '长'.repeat(n) + b);
+  const text = fc.oneof(words, long);
+  const session = { id: 'as_docs', n: 1, who: 'docs' };
+  const REGISTERED = [
+    { name: 'docs', n: 1, sessionId: 'as_docs' },
+    { name: 'docs', n: 2, sessionId: 'as_docs_2' },
+  ];
+  const refs = [{ text: '引用', refs: ['T1'] }];
+  /** A call of any tool, its fields filled from one stock: those searched and those not. */
+  const callOf = (seq: number, by: 'router' | 'worker', tool: string, said: string): ThreadEntry => {
+    const args = {
+      ...Object.fromEntries(
+        'message title content note reason chose why state impact goal summary next text description path headline role'
+          .split(' ')
+          .map((name, n) => [name, n % 3 === seq % 3 ? '' : `${name[0]} ${said}`]),
+      ),
+      questions: [{ question: said, impact: '影响', recommend: '是', options: [{ name: '是' }, { name: '否', description: said }] }],
+      outcome: { text: said, refs: [] },
+      done: refs,
+      running: [{ text: said, refs: [] }],
+    };
+    // Questions a Worker proposed are released by their numbers alone.
+    if (tool === 'ask_user' && seq % 3 === 0) return routerCall(seq, AT, 1, tool, { release: ['Q1'] }, ['Q1']);
+    const overview = {
+      highlight: seq % 2 ? { text: said, refs: [] } : null,
+      waiting: [{ text: '等你', refs: [], tasks: [] }],
+      lines: [{ name: '文档站', now: { text: said, refs: [] }, rows: [{ text: '首页', refs: [], tasks: [] }] }],
+      unplaced: [],
+      tasks: [],
+      cited: {},
+    };
+    return by === 'worker'
+      ? workerWrite(seq, AT, 'docs', tool, args, 'ok', ['T1'])
+      : tool === 'write_overview'
+        ? overviewWritten(seq, AT, 1, overview, args)
+        : routerCall(seq, AT, 1, tool, args, ['T1']);
+  };
+  const KINDS = ['says', 'cancelled', 'recap', 'overview', 'mention', 'talk', 'answer', 'group', 'reply', 'end'] as const;
+  const entryOf = (seq: number, kind: string, said: string): ThreadEntry => {
+    if (kind === 'says') return userSays(seq, AT, said);
+    if (kind === 'cancelled') {
+      const entry = userSays(seq, AT, said);
+      return { ...entry, placement: { ...entry.placement, held: 'dropped', heldDetail: { kind: 'cancelled', at: AT } } };
+    }
+    if (kind === 'recap') return userRecap(seq, AT, said);
+    if (kind === 'overview') return userOverview(seq, AT, said);
+    if (kind === 'mention') return userMentions(seq, AT, 'docs', said);
+    if (kind === 'talk') return userTalks(seq, AT, 'docs', said);
+    if (kind === 'answer') return userAnswers(seq, AT, 1, { option: '是', text: said });
+    if (kind === 'group')
+      return userGroupAnswers(seq, AT, [{ n: 1, option: said }, { n: 2, skipped: true }, { n: 3, text: said }], null, said);
+    if (kind === 'reply') return routerReply(seq, AT, 1, said);
+    if (kind === 'end') return { ...workerReply(seq, AT, 'docs', said), session, turn: seq };
+    if (kind === 'ended talk') return { ...workerReply(seq, AT, 'docs', said), session, turn: seq, expects: null };
+    if (kind === 'message') return workerMessage(seq, AT, session, 1, said);
+    if (kind === 'peer') return workerMessage(seq, AT, session, 1, said, { id: 'as_api', n: 1, who: 'api' });
+    if (kind === 'refused') return refusedCall(seq, AT, 'router', 'create_task', { title: said }, '不行');
+    return systemEvent(seq, AT, { event: 'worker_archived', worker: said } as never);
+  };
+  const tools = fc.constantFrom(
+    ...SEARCHED_TOOLS.router.map((tool) => ['router', tool] as const),
+    ...SEARCHED_TOOLS.worker.map((tool) => ['worker', tool] as const),
+    ['router', 'archive_worker'] as const,
+    ['worker', 'message_worker'] as const,
+  );
+  const one = fc.oneof(
+    fc.tuple(fc.constantFrom(...KINDS, 'ended talk', 'message', 'peer', 'refused', 'system'), text).map(
+      ([kind, said]) => (seq: number) => entryOf(seq, kind, said),
+    ),
+    fc.tuple(tools, text).map(([[by, tool], said]) => (seq: number) => callOf(seq, by, tool, said)),
+  );
+  const threads = fc.array(one, { minLength: 1, maxLength: 12 }).map((each) => each.map((make, at) => make(at + 1)));
+  const minuteOf = (minute: number) => `2026-12-03T07:${String(minute).padStart(2, '0')}:00.000Z`;
+  /** The entries written one after another, a clock that at times goes back telling when. */
+  const timed = (entries: ThreadEntry[], steps: number[]) => {
+    let minute = 1;
+    return entries.map((entry, n): ThreadEntry => ({
+      ...entry,
+      at: minuteOf((minute = Math.max(0, minute + steps[n]!))),
+    }));
+  };
+  const scopes = fc.constantFrom('mine', 'received', 'all');
+  /** Of the turns with a reply (`end`, whose turn is its seq) and of others; of a session of nobody's as well. */
+  const written = fc
+    .array(
+      fc.record({
+        sessionId: fc.constantFrom('as_docs', 'as_docs', 'as_docs_2', 'as_router'),
+        kind: fc.constantFrom('assistant_text', 'assistant_text', 'assistant_text', 'user_message'),
+        turn: fc.option(fc.integer({ min: 1, max: 12 }), { nil: null }),
+        minute: fc.integer({ min: 0, max: 3 }),
+        text,
+      }),
+      { maxLength: 8 },
+    )
+    .map((each) =>
+      each.map(({ minute, ...item }, at) => {
+        const time = minuteOf(minute);
+        return { ...item, id: at + 1, seq: null, createdAt: time, updatedAt: time } as AssistantTextItem;
+      }),
+    );
+
+  it('两张工具表收的是同样的工具', async () => {
+    const { SEARCHED_CALLS } = await module('../../../packages/coordinator/src/search.ts');
+    expect({ router: Object.keys(SEARCHED_CALLS.router), worker: Object.keys(SEARCHED_CALLS.worker) }).toEqual(
+      SEARCHED_TOOLS,
+    );
+  });
+
+  /** These items in the sessions of `docs`, both registered, and of the Router. */
+  const wroteInSessions = (demo: WorkDemo, items: AssistantTextItem[]): WorkDemo => {
+    const docs = worker('docs', idle(AT));
+    const [first] = docs.sessions;
+    docs.sessions = REGISTERED.map(({ n, sessionId }) => ({ ...first!, n, id: sessionId }));
+    const of = (id: string) => [id, items.filter((item) => item.sessionId === id)];
+    return {
+      ...demo,
+      work: { ...demo.work, workers: [docs] },
+      sessions: Object.fromEntries(['as_docs', 'as_docs_2', 'as_router'].map(of)),
+    };
+  };
+
+  it('任意条目、会话文字、搜索词、范围和分页：结果一样', async () => {
+    // Passages of a turn with a reply; those of one without, before every entry listed and below some.
+    const seen = { ended: 0, open: 0, among: 0 };
+    await fc.assert(
+      fc.asyncProperty(
+        fc
+          .tuple(threads, fc.constantFrom('end', 'ended talk'), text)
+          .map(([each, kind, said]) => [...each, entryOf(each.length + 1, kind, said)]),
+        written,
+        query,
+        fc.oneof(scopes, fc.constant('all')),
+        fc.integer({ min: 1, max: 4 }),
+        fc.option(fc.integer({ min: 1, max: 13 }), { nil: undefined, freq: 1 }),
+        fc.array(fc.constantFrom(0, 1, 1, 2, -1), { minLength: 13, maxLength: 13 }),
+        fc.constantFrom(0, 0, 0, 1, 2),
+        async (drawn, wrote, query, scope, limit, from, steps, late) => {
+          const entries = timed(drawn, steps);
+          // Two in three have the words, half of these in a turn with a reply, which may say the same.
+          const ends = entries.filter((entry) => entry.kind === 'worker.turn_end');
+          const items = wrote.map((item, at): AssistantTextItem => {
+            const end = ends[at % (ends.length || 1)];
+            if (at % 3 === 0) return item;
+            if (at % 2 === 0 || !end) return { ...item, text: `${query} ${item.text}` };
+            const same = at % 5 === 0;
+            return { ...item, sessionId: session.id, turn: end.turn, text: same ? end.content.reply : `${item.text} ${query}` };
+          });
+          let before = from === undefined ? undefined : `E:${from}`;
+          let api!: FakeServer['api'];
+          let below = false;
+          for (let pages = 0; pages < 30; pages++) {
+            // The last of them come only while the pages are read, one before each.
+            const there = entries.slice(0, Math.max(1, entries.length - late + pages));
+            if (pages <= late) ({ api } = server((demo) => wroteInSessions(withWork(demo, { entries: there }), items)));
+            const input = { query, scope, limit, ...(before && { before }) } as CoordinatorSearchInput;
+            const found = await api.searchCoordinator(ID, input, new AbortController().signal);
+            expect(found).toEqual(await real(there, input, items));
+            for (const { kind, seq } of found.hits) {
+              if (kind !== 'session.text') below = true;
+              else if (seq !== null) seen.ended++;
+              else seen[below ? 'among' : 'open']++;
+            }
+            if (found.before === null) return;
+            before = found.before;
+          }
+          throw new Error('the pages do not end');
+        },
+      ),
+      { numRuns: 300 },
+    );
+    expect(Math.min(...Object.values(seen))).toBeGreaterThan(50);
+  });
+
+  it('Server 的「我的消息」和刻度条的 myMessages 是同一组，每条的文字也一样；从 Deck 开始的只算你写的', async () => {
+    const prefix = 'Work on #3.';
+    await fc.assert(
+      fc.asyncProperty(threads, words, async (entries, said) => {
+        const first: ThreadEntry = {
+          ...userSays(1, AT, `${prefix}\n\n${said}`, 1),
+          deckStart: { issues: [], firstSeq: 1, prefixEnd: prefix.length, userTextStart: prefix.length + 2 },
+        };
+        const all = [first, ...entries.slice(1)];
+        const { hits } = await real(all, { query: '', scope: 'mine', limit: 100 });
+        const mine = myMessages(all).reverse();
+        expect(hits.map((hit) => hit.seq)).toEqual(mine.map((item) => item.seq));
+        for (const [at, hit] of hits.entries())
+          expect(hit.text).toBe([...mine[at]!.text].slice(0, 300).join(''));
+      }),
+    );
+  });
+
+  it('不存在 404；词太长、范围或游标不认识、条数不对 400；已结束照常能搜', async () => {
+    const { api } = server(oneTurn);
+    const { signal } = new AbortController();
+    const search = (input: Partial<CoordinatorSearchInput>, id = ID) =>
+      api.searchCoordinator(id, { query: '', scope: 'all', ...input }, signal);
+    await expect(search({}, 'missing')).rejects.toMatchObject({ status: 404 });
+    for (const input of [{ query: 'x'.repeat(257) }, { scope: 'none' as never }, { before: 'x' }, { limit: 0 }, { limit: 101 }])
+      await expect(search(input)).rejects.toMatchObject({ status: 400, code: 'invalid_request' });
+    await api.endCoordinator(ID);
+    expect(await search({ query: '做' })).toMatchObject({ totals: { mine: 1, received: 1, all: 2 }, before: null });
+  });
+});
+
+// The real side: apps/server/test/coordinator-files.test.ts and packages/coordinator/test/pointed-messages.test.ts.
+describe('带指向的话', () => {
+  const pointed = () =>
+    server((demo) =>
+      withWork(demo, {
+        workers: [worker('builder', idle(AT))],
+        artifacts: [artifact(1, 'plan', { path: '/p.md', entry: 1 }), artifact(1, 'plan', { path: '/p.md', version: 2, entry: 2 })],
+        entries: [
+          workerReply(1, AT, 'builder', '交了 plan'),
+          workerMessage(2, AT, { n: 1, id: 'as_builder', who: 'builder' }, 1, '先问一句'),
+          userTalks(3, AT, 'builder', '私下说'),
+        ],
+      }),
+    );
+  const note = { to: 'A1-1', quote: '第三节', text: '  太长  ' };
+
+  it('原话和指向原样留在条目上，目标在 links 里只列一次；没有指向的和以前一样', async () => {
+    const { api } = pointed();
+    const reply = await api.sendCoordinatorMessage(ID, ' 好\n', [], { refs: [{ to: 'E:1' }] });
+    expect(reply.entry).toMatchObject({
+      to: 'router',
+      links: ['E:1'],
+      content: { text: ' 好\n', refs: [{ to: 'E:1' }] },
+    });
+    const refs = [note, { ...note, text: '再短一点' }];
+    const noted = await api.sendCoordinatorMessage(ID, '', [], { refs });
+    expect(noted.entry).toMatchObject({ links: ['A1-1'], content: { text: '', refs } });
+    const plain = await api.sendCoordinatorMessage(ID, '接着做', [], { refs: [] });
+    expect(plain.entry).toMatchObject({ links: [], content: { text: '接着做' } });
+    expect(plain.entry.content).not.toHaveProperty('refs');
+  });
+
+  it('某一版上已发的批注：按发的先后，各版不混；取消了的不算；没有这一版是 404', async () => {
+    const { api } = pointed();
+    const first = await api.sendCoordinatorMessage(ID, '', [], { refs: [note, { ...note, to: 'A1-2' }] });
+    const second = await api.sendCoordinatorMessage(ID, '还有', [], { refs: [{ ...note, text: '第二次' }] });
+    const at = expect.any(String);
+    const { quote, text } = note;
+    expect(await api.listCoordinatorAnnotations(ID, 'A1-1')).toEqual({
+      annotations: [
+        { entry: first.entry.seq, at, quote, text },
+        { entry: second.entry.seq, at, quote, text: '第二次' },
+      ],
+    });
+    await api.cancelCoordinatorMessage(ID, first.entry.seq);
+    expect(await api.listCoordinatorAnnotations(ID, 'A1-2')).toEqual({ annotations: [] });
+    for (const id of ['A1-3', 'A1', 'A9-1'])
+      await expect(api.listCoordinatorAnnotations(ID, id)).rejects.toMatchObject({ status: 404 });
+  });
+
+  it('拒绝：发给 Worker 的、开头是 @名字 的、指着没有或看不见的、没写字的回复、超过长度和条数的', async () => {
+    const { api } = pointed();
+    const reply = [{ to: 'E:1' }];
+    const refused = [
+      ['@builder 好', reply, {}, '要直接对 builder 说，先取消回复'],
+      ['@someone 好', reply, {}, '要直接对 someone 说，先取消回复'],
+      ['@builder 好', [note], {}, '批注只发给 Coordinator'],
+      ['好', reply, { to: 'builder' }, '回复只发给 Coordinator'],
+      ['好', [{ to: 'E:3' }], {}, '回复的消息不存在'],
+      ['好', [{ to: 'E:99' }], {}, '回复的消息不存在'],
+      [' ', reply, {}, '不能'],
+      ['', [{ ...note, to: 'A1-3' }], {}, 'Artifact 版本不存在'],
+      ['', [{ ...note, quote: '长'.repeat(2001) }], {}, '2,000'],
+      ['', [{ ...note, text: ' ' }], {}, '批注不能为空'],
+      ['', Array.from({ length: 51 }, () => note), {}, '50'],
+    ] as const;
+    for (const [text, refs, target, why] of refused)
+      await expect(api.sendCoordinatorMessage(ID, text, [], { ...target, refs: [...refs] })).rejects.toMatchObject({
+        status: 400,
+        message: expect.stringContaining(why),
+      });
+    const { entry } = await api.sendCoordinatorMessage(ID, '@builder 好');
+    expect(entry.to).toBe('builder');
+  });
 });
 
 it('内容已清理的 Artifact：记录还在，读它是 410；从来没有的仍是 404', async () => {
@@ -805,6 +1153,7 @@ describe('生命周期和拒绝', () => {
       turn: 1,
       version: 1,
       clearedAt: null,
+      files: [],
       turnEndEntry: null,
       entry: 2,
       path: '/Users/me/code/vibench/kb/plan.md',
@@ -1530,7 +1879,8 @@ it('概况分开已归档观测，只回有变化的份，正文和全部备注�
   const again = await api.getCoordinator(ID, read.digests);
   expect(again.parts).toEqual({});
   expect(again).toEqual(overviewRead({ ...full, rev: again.rev }, read.digests));
-  expect(await api.getCoordinatorTask(ID, 1)).toMatchObject({ content, notes: [{ text: '进展' }] });
+  expect(read.parts.tasks![0]!.approval).toBeNull();
+  expect(await api.getCoordinatorTask(ID, 1)).toMatchObject({ content, approval: null, notes: [{ text: '进展' }] });
   await expect(api.getCoordinatorTask(ID, 2)).rejects.toMatchObject({ status: 404 });
   await expect(api.getCoordinatorTask(ID, 0)).rejects.toMatchObject({ status: 400 });
 });

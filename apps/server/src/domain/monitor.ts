@@ -12,7 +12,7 @@ import type {
   MonitorRange,
   UnattributedProcess,
 } from '@vibench/http';
-import type { CommandName, CommandPayload, MonitoredProcess, MonitorStateMessage } from '@vibench/protocol';
+import type { AgentId, CommandName, CommandPayload, MonitoredProcess, MonitorStateMessage } from '@vibench/protocol';
 import type { SessionsApi } from '@vibench/sessions';
 import { and, asc, eq, gte, inArray, lt } from 'drizzle-orm';
 import type { Db, Tx } from '../db/client.ts';
@@ -114,6 +114,12 @@ export class MonitorDirectory {
   remove(deviceId: string): void {
     this.entries.delete(deviceId);
     this.db.delete(deviceSamples).where(eq(deviceSamples.deviceId, deviceId)).run();
+  }
+
+  /** The sessions with a process of this Agent in the device's last sample. */
+  runningSessions(deviceId: string, agent: AgentId): number {
+    const processes = this.entries.get(deviceId)?.state.processes ?? [];
+    return new Set(processes.flatMap((group) => (group.agent === agent && group.sessionId) || [])).size;
   }
 
   received(deviceId: string): number {

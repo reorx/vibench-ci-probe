@@ -162,6 +162,41 @@ export function preferenceChanged(p: PreferenceView, dropped: string[], brief = 
   ].join('\n\n');
 }
 
+export interface ModelsChanged {
+  /** from: null when the entry could not be used before. */
+  moved: readonly { alias: string; from: string | null; to: string }[];
+  /** usedBy: router, default (Workers) or a role, those that ran on it. */
+  skipped: readonly { text: string; problem: string; model: string | null; usedBy: readonly string[] }[];
+  preference: PreferenceView;
+}
+
+const skipReasons: Record<string, string> = {
+  unsupported_effort: 'does not support that effort',
+  unknown_model: 'is no longer in the device model catalog',
+};
+
+/** The device's models changed and the aliases with them. In a brief the new session already runs on them. */
+export function modelsChanged({ moved, skipped, preference }: ModelsChanged, brief = false) {
+  const now = (name: string) => {
+    const [who, models] =
+      name === 'router'
+        ? ['Router', preference.router.models]
+        : name === 'default'
+          ? ['Worker default', preference.worker.models]
+          : [name, preference.roles.find((r) => r.name === name)?.models ?? []];
+    const next = models.find((m) => !m.problem);
+    return ' ' + who + (next ? ' now uses ' + next.text : ' has no usable model left') + '.';
+  };
+  return [
+    ...moved.map(({ alias, from, to }) => alias + ' now points to ' + to + ' (was ' + (from ?? 'not usable') + ').'),
+    ...skipped.map(({ text, problem, model, usedBy }) => {
+      const reason = model && skipReasons[problem] ? model + ' ' + skipReasons[problem] : problem;
+      return text + ' is no longer usable: ' + reason + '.' + usedBy.map(now).join('');
+    }),
+    ...(brief ? [] : ['This applies to new Workers and your next session. Open sessions keep their models.']),
+  ].join('\n');
+}
+
 export function preferenceResult(preference: PreferenceView, dropped: string[], changed: string[]) {
   return [
     'Changed: ' +

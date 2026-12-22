@@ -18,7 +18,7 @@ import { consume, deliver } from './outbox.ts';
 import { adoptWait } from './wait.ts';
 import { deviceReady, reconcile, recoverAfterRestart, replayProgress, type SessionsHello, startTimeouts, type WelcomeSession } from './reconcile.ts';
 import { asItems, asSessions, OWN_TABLES } from './schema.ts';
-import { currentTurn, type ItemsPage, type ItemsQuery, listItems, readInput, readInputText, readItem, toState } from './reads.ts';
+import { currentTurn, type ItemsPage, type ItemsQuery, listItems, readInput, readInputText, readItem, type SaidText, saidQuery, toState } from './reads.ts';
 import { advance } from './recovery.ts';
 import { release, releaseIdle } from './idle.ts';
 import { continueDue, haltedWaits } from './quota.ts';
@@ -42,7 +42,7 @@ import type {
 // them input, interrupts and stops them, recognizes their turns' ends and hands each to its user
 // exactly once, whenever the server restarts. It knows nothing of issues nor of the coordinator.
 
-export type { ItemsPage, ItemsQuery } from './reads.ts';
+export type { ItemsPage, ItemsQuery, SaidText } from './reads.ts';
 
 /**
  * The half the users of sessions call (sessions-on-device.md「接口变动」): the coordinator's host and the
@@ -75,6 +75,8 @@ export interface SessionsApi extends SessionsRequestsApi, SessionsControlApi {
   runningCount(deviceId: string, tx?: Tx): number;
   items(sessionId: string, page?: ItemsQuery, tx?: Tx): ItemsPage;
   item(sessionId: string, itemId: number, options?: { detail?: boolean }, tx?: Tx): Record<string, unknown> | undefined;
+  /** What the Agents of these sessions wrote that has every one of the words, ASCII letters in either case; in no order. */
+  said(sessionIds: readonly string[], words: readonly string[], tx?: Tx): SaidText[];
   owns(sessionId: string): boolean;
   describe(sessionId: string): { deviceId: string; agent: AgentId; alive: boolean; owner: string } | undefined;
 
@@ -306,6 +308,7 @@ export function createSessions(host: SessionsHost): Sessions {
         .get()?.count ?? 0,
     items: (sessionId, page = {}, tx = db) => listItems(tx, OWN_TABLES, sessionId, page),
     item: (sessionId, itemId, options = {}, tx = db) => readItem(tx, OWN_TABLES, sessionId, itemId, options.detail ?? true),
+    said: (sessionIds, words, tx = db) => saidQuery(tx, OWN_TABLES, sessionIds, words).all(),
 
     onEvent(owner, fn) {
       ctx.handlers.set(owner, fn);

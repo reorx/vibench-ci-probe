@@ -273,6 +273,8 @@
 /* Contents cleared: said once when all are, on the row when only some. */
 .crd .sec-gone { margin: 0 0 6px; font-size: 13px; line-height: 20px; color: var(--text-2); }
 .crd .row.gone .t1 { color: var(--text-2); }
+.crd.task-evidence { display: contents; }
+.crd .row .achip { height: auto; min-height: 22px; line-height: 18px; }
 .crd .achips { display: flex; flex-wrap: wrap; gap: 6px; min-width: 0; }
 .crd .achip { display: inline-flex; align-items: center; gap: 5px; max-width: 100%; min-width: 0; height: 24px; padding: 0 8px; border-radius: 6px; background: var(--fill); font-size: 12.5px; line-height: 24px; color: var(--text-2); }
 .crd button.achip:hover { background: var(--fill-hover); color: var(--text-1); }
@@ -284,6 +286,19 @@
 .crd .achip.more { color: var(--text-3); }
 /* Under a Worker's reply, in line with its words (the row's icon and gap). A narrow column wraps them. */
 .crd .th-files { padding: 0 0 4px 26px; min-width: 0; }
+/* Questions a Worker proposed (02-work.md「Worker 提的题」): the tag under its reply, the read-only list it opens,
+   and the same words under a row of the left column's Questions. Grey: until sent they ask nothing of the user. */
+.crd .achip.prop .ic { color: var(--text-3); }
+.crd .prop-list { list-style: none; margin: 6px 0 0; padding: 10px 12px; max-width: 620px; border-radius: 12px; background: var(--fill); display: flex; flex-direction: column; gap: 12px; font-size: 14px; color: var(--text-1); overflow-wrap: anywhere; }
+.crd .prop-list.in-col { margin: 0 0 6px; padding: 8px 10px; }
+.crd .prop-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 6px; margin: 0; line-height: 20px; }
+.crd .prop-head .id { margin-right: 0; }
+.crd .prop-state { font-size: 12.5px; color: var(--text-3); }
+.crd .prop-q .g-why { margin: 2px 0 0; }
+.crd .prop-impact { margin: 2px 0 0; font-size: 13px; line-height: 1.55; color: var(--text-2); white-space: pre-wrap; }
+.crd .prop-opts { list-style: none; margin: 4px 0 0; padding: 0; }
+.crd .prop-opts .opt { padding: 5px 0; cursor: default; }
+.crd .prop-opts .opt .key { background: var(--bg); }
 /* A file's tile drawn with the app's classes (the files under the user's words, the strip in the input): the
    reset of `.crd button` above would take its rim and its ground, which a tile that is not a button keeps. */
 .crd button.border-input.bg-card { border: 1px solid var(--color-input); background: var(--color-card); }
@@ -337,6 +352,13 @@
 .crd .th-row .tid { flex: none; color: var(--text-3); }
 .crd .th-row .t { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .crd .th-row.wraps .t { white-space: pre-wrap; overflow-wrap: anywhere; }
+/* The models changed: a line for each alias, and in gray under them what stays as it is. */
+.crd :is(.th-row, .th-sys) .line { display: block; overflow-wrap: anywhere; color: var(--text-2); }
+.crd :is(.th-row, .th-sys) .line + .line { margin-top: 1px; }
+.crd :is(.th-row, .th-sys) .line :is(code, strong) { padding: 0; background: none; color: var(--text-1); }
+.crd :is(.th-row, .th-sys) .line strong { font-weight: 500; }
+.crd :is(.th-row, .th-sys) .note { display: block; margin-top: 1px; font-size: 13px; line-height: 20px; color: var(--text-2); white-space: normal; }
+.crd :is(.th-row, .th-sys) .note a { color: var(--text-1); text-decoration: underline; text-underline-offset: 3px; white-space: nowrap; }
 .crd .th-row .ex { color: var(--text-3); }
 /* A name in the system's words: its own button, read as the words around it. */
 .crd :is(.th-row .t, .th-sys) button.wn { display: inline; color: var(--text-1); font-weight: inherit; white-space: normal; text-align: left; cursor: pointer; }

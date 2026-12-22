@@ -1,6 +1,7 @@
+import { artifactExists, type MessageRef } from './components/message-refs.ts';
 import { effectiveFeatures } from './features.ts';
 import { entryId, entrySeq } from './entry-id.ts';
-import { allTasks, readyTasks, taskNotes, taskWorkers } from './components/tasks.ts';
+import { allTasks, readyTasks, staleTaskApprovals, taskNotes, taskWorkers } from './components/tasks.ts';
 import { allFlags } from './components/flags.ts';
 import { waitingSince } from './components/questions.ts';
 import { pendingReminders, reminderId } from './components/reminders.ts';
@@ -17,6 +18,8 @@ import { lastPrivateSpeech } from './workers/direct.ts';
 import { routerSessionById } from './control/router.ts';
 import {
   crdTaskNotes,
+  crdTasks,
+  crdAssignments,
   crdWorkers,
   crdWorkerSessions,
   type WorkerRow,
@@ -25,11 +28,17 @@ import {
   type AttachmentRow,
   type ReplyFileRow,
 } from './schema.ts';
-import { allArtifacts, displayArtifact, questionMaterials } from './components/artifacts.ts';
+import {
+  allArtifacts,
+  artifactId,
+  artifactMembers,
+  displayArtifact,
+  questionMaterials,
+} from './components/artifacts.ts';
 import { attachmentRows } from './components/attachments.ts';
 import type { Ctx } from './context.ts';
 import { and, asc, count, desc, eq, gt, inArray, isNull, lt, max, min, or, sql } from 'drizzle-orm';
-import { waitingEntry } from './entries.ts';
+import { visibleToRouter, waitingEntry } from './entries.ts';
 import { pendingPredicate } from './control/thread.ts';
 import { allDecisions } from './components/decisions.ts';
 import { coordinatorRow } from './context.ts';
@@ -303,6 +312,50 @@ export function readTasks(tx: Tx, id: string) {
     note: taskNotes(tx, id, row.n, 1, 'router')[0]?.text ?? null,
   }));
 }
+function taskApprovals(db: Tx, id: string) {
+  // Use the assignment at approval, even if the Worker was later archived or reactivated.
+  const rows = db
+    .selectDistinct({
+      n: crdTasks.n,
+      kind: crdEntries.kind,
+      from: crdEntries.from,
+      independent: crdWorkers.independentCheck,
+      assigned: crdAssignments.worker,
+    })
+    .from(crdTasks)
+    .leftJoin(
+      crdEntries,
+      and(eq(crdEntries.coordinatorId, id), eq(crdEntries.seq, crdTasks.approvalEntry), visibleToRouter()),
+    )
+    .leftJoin(crdWorkers, and(eq(crdWorkers.coordinatorId, id), eq(crdWorkers.name, crdEntries.from)))
+    .leftJoin(
+      crdAssignments,
+      and(
+        eq(crdAssignments.coordinatorId, id),
+        eq(crdAssignments.task, crdTasks.n),
+        eq(crdAssignments.worker, crdWorkers.name),
+        lt(crdAssignments.entry, crdEntries.seq),
+      ),
+    )
+    .where(and(eq(crdTasks.coordinatorId, id), eq(crdTasks.status, 'done')))
+    .all();
+  const stale = staleTaskApprovals(db, id, { firstVisibleTurn: true });
+  return new Map(
+    rows.map(({ n, kind, from, independent, assigned }) => {
+      const by = kind === 'worker.turn_end' ? from : null;
+      const source =
+        kind === 'user.message' || kind === 'user.answer'
+          ? 'user'
+          : by && independent
+            ? 'independent'
+            : by && assigned
+              ? 'self'
+              : 'coordinator';
+      return [n, { kind: source, by, staleSince: stale.get(n) ?? null }] as const;
+    }),
+  );
+}
+
 export function tasksWithNotes(db: Tx, id: string) {
   const rows = db
     .select({ task: crdTaskNotes.task, by: crdTaskNotes.author, at: crdTaskNotes.at, text: crdTaskNotes.text })
@@ -316,7 +369,15 @@ export function tasksWithNotes(db: Tx, id: string) {
     if (history) history.push(note);
     else notes.set(task, [note]);
   }
-  return boardTasks(db, id).map((task) => ({ ...task, notes: notes.get(task.n) ?? [] }));
+  const approvals = taskApprovals(db, id);
+  const tasks = boardTasks(db, id);
+  const evidence = taskEvidence(db, id, tasks);
+  return tasks.map((task) => ({
+    ...task,
+    notes: notes.get(task.n) ?? [],
+    approval: approvals.get(task.n) ?? null,
+    evidence: evidence.get(task.n) ?? [],
+  }));
 }
 
 export function workerMessage(db: Tx, id: string, name: string) {
@@ -438,6 +499,29 @@ export function ownerOfSession(tx: Tx, sessionId: string) {
 
 // ---- Artifacts, attachments and reply files (kb/plans/coordinator/artifacts.md「读模型」, 9b) ----
 
+export function readArtifactAnnotations(db: Tx, id: string, key: string) {
+  if (!artifactExists(db, id, key)) return;
+  const e = crdEntries;
+  const rows = db
+    .select({ entry: e.seq, at: e.at, content: e.content })
+    .from(e)
+    .where(
+      and(
+        eq(e.coordinatorId, id),
+        eq(e.kind, 'user.message'),
+        visibleToRouter(),
+        sql`exists (select 1 from json_each(${e.links}) where value = ${key})`,
+      ),
+    )
+    .orderBy(asc(e.seq))
+    .all();
+  return rows.flatMap(({ entry, at, content }) =>
+    ((content.refs ?? []) as MessageRef[]).flatMap((ref) =>
+      ref.to === key && 'quote' in ref ? [{ entry, at, quote: ref.quote, text: ref.text }] : [],
+    ),
+  );
+}
+
 /** Every Artifact, oldest first, with the session's number and the seq of the turn's worker.turn_end (null: not ended). */
 export function readArtifacts(db: Tx, id: string) {
   const sessions = new Map(
@@ -456,8 +540,16 @@ export function readArtifacts(db: Tx, id: string) {
       .all()
       .map((row) => [row.sessionId + '/' + row.turn, row.seq]),
   );
+  const members = Map.groupBy(artifactMembers(db, id), (file) => artifactId(file.n, file.version));
   return allArtifacts(db, id).map((a) => ({
     ...a,
+    files: (members.get(artifactId(a.n, a.version)) ?? []).map(({ path, name, mime, size, fileId }) => ({
+      path,
+      name,
+      mime,
+      size,
+      fileId,
+    })),
     version: a.version ?? 1,
     sessionNumber: sessions.get(a.sessionId) ?? null,
     turnEndEntry: turnEnds.get(a.sessionId + '/' + a.turn) ?? null,
@@ -498,7 +590,7 @@ function turnArtifacts(db: Tx, id: string, seq: number): string[] {
   return (entry.content.artifacts as { id: string }[]).map((a) => displayArtifact(a.id));
 }
 
-/** Read only the turns the questions can refer to, once per overview, even for four questions per group. */
+/** Read only the turns the questions can refer to, once per overview, even for six questions per group. */
 export function questionReferences(db: Tx, id: string) {
   const references = new Map<number, { sources: string[]; materials: string[] }>();
   const questions = db.select().from(crdQuestions).where(eq(crdQuestions.coordinatorId, id)).all();
@@ -583,9 +675,8 @@ export function questionReferences(db: Tx, id: string) {
 }
 
 /** Each done Task's evidence (D276): the Artifacts of the turn whose reply approved it; none for other approvals. */
-export function taskEvidence(db: Tx, id: string): Map<number, string[]> {
+export function taskEvidence(db: Tx, id: string, tasks = allTasks(db, id)): Map<number, string[]> {
   const evidence = new Map<number, string[]>();
-  for (const t of allTasks(db, id))
-    evidence.set(t.n, t.approvalEntry === null ? [] : turnArtifacts(db, id, t.approvalEntry));
+  for (const t of tasks) evidence.set(t.n, t.approvalEntry === null ? [] : turnArtifacts(db, id, t.approvalEntry));
   return evidence;
 }

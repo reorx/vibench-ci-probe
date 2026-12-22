@@ -4,6 +4,7 @@ import { hostname } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import type { CoordinatorsHost } from '@vibench/coordinator';
 import { CONNECTION_TIMEOUT_MS, HELLO_TIMEOUT_MS } from '@vibench/protocol';
+import { webBindProblem } from '@vibench/connection/web-bind';
 import { z } from 'zod';
 import { relayStateDir } from './relay/state.ts';
 
@@ -161,6 +162,10 @@ const envSchema = z
     VIBENCH_WORK_REPORT_TEMPLATE: z.string().refine(isAbsolute).optional(),
     VIBENCH_WEB_DIST: z.string().min(1).refine(isAbsolute, 'web dist must be an absolute path').optional(),
     VIBENCH_DIRECT_PORT: z.string().regex(/^\d+$/).transform(Number).pipe(z.number().int().max(65535)).optional(),
+    VIBENCH_WEB_BIND: z
+      .string()
+      .refine((ip) => !webBindProblem(ip), 'expected a private or tailnet IPv4 address')
+      .optional(),
     VIBENCH_WEB_PORT: z.coerce.number().int().min(1).max(65535).optional(),
   })
   .superRefine((env, ctx) => {
@@ -264,6 +269,7 @@ export interface Config {
   webDist?: string;
   workReportTemplate?: string;
   webPort?: number;
+  webBind?: string;
   directPort?: number;
 }
 
@@ -323,6 +329,7 @@ export function loadConfig(env: Record<string, string | undefined>): Config {
     workReportTemplate: parsed.VIBENCH_WORK_REPORT_TEMPLATE,
     directPort: parsed.VIBENCH_DIRECT_PORT,
     webPort: parsed.VIBENCH_WEB_PORT,
+    webBind: parsed.VIBENCH_WEB_DIST ? parsed.VIBENCH_WEB_BIND : undefined,
   };
 }
 

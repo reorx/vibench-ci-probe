@@ -13,6 +13,7 @@ import {
   type CoordinatorRow,
   type Coordinators,
   type EntryRow,
+  type SearchHit,
 } from '@vibench/coordinator';
 import type {
   CoordinatorArtifact,
@@ -26,6 +27,7 @@ import type {
   CoordinatorMeta,
   CoordinatorRouterVNext,
   CoordinatorQuestion,
+  CoordinatorSearchHit,
   CoordinatorSummary,
   CoordinatorWorkerObservation,
   CoordinatorWorkerRegistration,
@@ -116,7 +118,9 @@ function questionRows(db: Tx, ids: string[]) {
       impact: crdQuestions.impact,
       forWorker: crdQuestions.forWorker,
       askedEntry: crdQuestions.askedEntry,
-      since: crdQuestions.createdAt,
+      proposedEntry: crdQuestions.proposedEntry,
+      createdAt: crdQuestions.createdAt,
+      statusSince: crdQuestions.statusSince,
       status: crdQuestions.status,
     })
     .from(crdQuestions)
@@ -136,7 +140,8 @@ function openQuestionGroups(rows: ReturnType<typeof questionRows>): QuestionGrou
     .flatMap((group): QuestionGroup[] => {
       const firstOpen = group.find(({ status }) => status === 'open');
       if (!firstOpen) return [];
-      const { question, impact, forWorker, askedEntry, since } = group[0]!;
+      const { question, impact, forWorker, askedEntry } = group[0]!;
+      const since = firstOpen.proposedEntry === null ? group[0]!.createdAt : firstOpen.statusSince;
       return [
         {
           kind: 'question',
@@ -269,6 +274,7 @@ export function artifactViews(api: Coordinators, id: string): CoordinatorArtifac
     mime: a.mime,
     size: a.size,
     fileId: a.fileId,
+    files: a.files,
     createdAt: a.createdAt,
   }));
 }
@@ -311,7 +317,6 @@ export function coordinatorDetail(
   const flags = api.flags(id).map(({ coordinatorId: _id, ...flag }) => flag);
   const workers = api.workers(id, true);
   const references = api.questionReferences(id);
-  const evidence = api.taskEvidence(id);
   const views = workers.map((worker) => {
     const registration = workerView(worker);
     const observation = workerObservation(api, sessions, id, worker, registration.currentSession?.id);
@@ -328,7 +333,6 @@ export function coordinatorDetail(
       ...task,
       summary: excerpt(content),
       latestNote: notes.at(-1) ?? null,
-      evidence: evidence.get(task.n) ?? [],
     })),
     decisions: api.decisions(id).map(({ coordinatorId: _id, ...decision }) => decision),
     flags,
@@ -504,6 +508,43 @@ export function entryPreview(api: Coordinators, row: EntryRow, start?: DeckStart
   return content ? { ...entry, truncated: true as const } : entry;
 }
 
+export function searchHitView(hit: SearchHit): CoordinatorSearchHit {
+  if ('said' in hit) {
+    const { said, seq, inSession, ...found } = hit;
+    const { worker, n, sessionId, item, turn, at } = said;
+    return {
+      key: `S:${sessionId}:${item}`,
+      seq,
+      at,
+      kind: 'session.text',
+      from: worker,
+      to: null,
+      ...(inSession && { viaSession: true }),
+      ...found,
+      files: 0,
+      links: [],
+      session: { worker, n, item, turn },
+    };
+  }
+  const { entry, inSession, ...found } = hit;
+  const { seq, at, kind, from, to, links, content } = entry;
+  const call = kind === 'router.call' || kind === 'worker.call';
+  return {
+    key: 'E:' + seq,
+    seq,
+    at,
+    // A system record is never found.
+    kind: kind as CoordinatorSearchHit['kind'],
+    from,
+    to,
+    ...(call && { tool: String(content.tool) }),
+    ...(inSession && { viaSession: true }),
+    ...found,
+    files: kind === 'user.message' && Array.isArray(content.attachments) ? content.attachments.length : 0,
+    links,
+  };
+}
+
 export function workerView(row: Worker): CoordinatorWorkerRegistration {
   const { name, role, cwd, agent, model, effort, canWriteTasks, status, switchRequested } = row;
   const sessions = row.sessions.map(({ n, sessionId: id, startedAt, endedAt, endedReason }) => ({
@@ -527,6 +568,7 @@ export function workerView(row: Worker): CoordinatorWorkerRegistration {
     independentCheck: row.independentCheck,
     fullContext: row.fullContext,
     pinnedAt: row.pinnedAt,
+    archivedAt: row.archivedAt,
     color: row.color,
     contextSwitch: row.contextSwitch,
     status,

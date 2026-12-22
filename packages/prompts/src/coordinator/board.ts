@@ -1,6 +1,7 @@
 import { backgroundText, waitingText, type BackgroundInput } from './background.ts';
 import { DIRECT_TALK_TEXT } from './direct.ts';
 
+export const proposedHeading = 'Proposed Questions';
 export const boardGroups = ['tasks', 'workers', 'flags', 'questions', 'artifacts'] as const;
 
 type BoardList =
@@ -22,7 +23,7 @@ type BoardList =
   /** Newest first; total: how many there are, when more than the rows. */
   | {
       kind: 'artifacts';
-      rows: { id: string; version: number; title: string; worker: string; createdAt: string }[];
+      rows: { id: string; version: number; files?: string[]; title: string; worker: string; createdAt: string }[];
       total?: number;
     }
   | {
@@ -104,7 +105,13 @@ function lines(list: BoardList): [string, string][] {
     case 'artifacts':
       return list.rows.map((a) => [
         a.id,
-        details([a.title, a.worker, a.createdAt, a.version + (a.version === 1 ? ' version' : ' versions')]),
+        details([
+          a.title,
+          a.worker,
+          a.createdAt,
+          a.version + (a.version === 1 ? ' version' : ' versions'),
+          a.files?.length ? JSON.stringify(a.files) : undefined,
+        ]),
       ]);
     case 'workers':
       return list.rows.map((w) => [

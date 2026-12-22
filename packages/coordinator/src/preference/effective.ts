@@ -63,8 +63,8 @@ export function effectivePreference(
   return start ? overlay(result, { router: start }, catalog, 'start') : result;
 }
 
-// The tool validates patches first. Re-resolving untouched aliases here would silently
-// change pinned model versions when the device catalog changes during a session.
+// The tool validates patches first. Only the lists in the patch are resolved: the others follow the
+// device's models when those change (follow.ts), which also puts it on the Thread.
 export function patchPreference(
   current: Preference,
   patch: Patch,

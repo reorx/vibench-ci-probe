@@ -63,18 +63,23 @@ export function stateWords(worker: WorkerStanding): string {
   return GROUPS.find((group) => group.key === key)!.label;
 }
 
-/** Groups in the order that asks for attention first; empty groups are left out, archived ones last. */
-export function workerGroups<W extends WorkerStanding & Pick<WorkerView, 'pinnedAt'>>(workers: readonly W[]) {
+/**
+ * Groups in the order that asks for attention first; empty groups are left out, archived ones last.
+ * Archived ones go from the latest archived down; the rest keep the order they came in.
+ */
+export function workerGroups<W extends WorkerStanding & Pick<WorkerView, 'pinnedAt' | 'archivedAt'>>(
+  workers: readonly W[],
+) {
   const pinned = (w: W) => w.status !== 'archived' && !!w.pinnedAt;
   const top = workers.filter(pinned).sort((a, b) => a.pinnedAt!.localeCompare(b.pinnedAt!));
   const rest = workers.filter((w) => !pinned(w));
+  const latestArchived = (a: W, b: W) => (b.archivedAt ?? '').localeCompare(a.archivedAt ?? '');
   return [
     { key: 'pinned' as const, label: '置顶', workers: top },
-    ...GROUPS.map(({ key, label }) => ({
-      key,
-      label,
-      workers: rest.filter((worker) => workerKey(worker) === key),
-    })),
+    ...GROUPS.map(({ key, label }) => {
+      const members = rest.filter((worker) => workerKey(worker) === key);
+      return { key, label, workers: key === 'archived' ? members.sort(latestArchived) : members };
+    }),
   ].filter((group) => group.workers.length > 0);
 }
 

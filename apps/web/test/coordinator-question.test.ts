@@ -17,8 +17,11 @@ import {
   groupHead,
   openGroups,
   openQuestions,
+  proposalOf,
+  proposedState,
   questionGroups,
   replySeq,
+  waitingRows,
   workerQuestionCards,
 } from '../src/lib/coordinator-question.ts';
 import { threadEntries } from '../src/lib/coordinator-thread-cache.ts';
@@ -216,6 +219,75 @@ describe('问题成组', () => {
     expect(replySeq(['search-api', '#42', 'E:01', 'E:9007199254740992', 'E:42'])).toBe(42);
     expect(replySeq(['search-api', '#42'])).toBeNull();
     expect(replySeq([])).toBeNull();
+  });
+});
+
+describe('Worker 提的题', () => {
+  // Proposed at seq 5 by search-api: Q1–Q3. A release moves askedEntry to the release's seq.
+  const proposed = (n: number, fields: Partial<CoordinatorQuestion> = {}) =>
+    q(n, { proposedEntry: 5, askedEntry: 5, forWorker: 'search-api', status: 'proposed', ...fields });
+  const released = (n: number, fields: Partial<CoordinatorQuestion> = {}) =>
+    proposed(n, { askedEntry: 9, status: 'open', statusSince: at(9), ...fields });
+  const ids = ['Q1', 'Q2', 'Q3'];
+
+  it('回复旁的标签：都没发、发了一部分、都发了、发了一部分取消一部分、都取消', () => {
+    const words = (questions: CoordinatorQuestion[]) => proposalOf(ids, questions)?.words;
+    expect(words([proposed(1), proposed(2), proposed(3)])).toBe('提了 3 道题，还没发给你');
+    expect(words([released(1), released(2), proposed(3)])).toBe('提了 3 道题，1 道还没发给你');
+    expect(words([released(1), released(2, { status: 'answered' }), released(3)])).toBe('提的 3 道题已发给你');
+    expect(words([released(1), released(2), proposed(3, { status: 'cancelled' })])).toBe(
+      '提的 3 道题发给你 2 道，取消了 1 道',
+    );
+    const cancelled = { status: 'cancelled' } as const;
+    expect(words([proposed(1, cancelled), proposed(2, cancelled), proposed(3, cancelled)])).toBe('提的 3 道题都取消了');
+  });
+
+  it('标签只认这一回合提的、页面上已有的题；一道都没有就不画', () => {
+    const questions = [proposed(1), proposed(2), proposed(3), q(4)];
+    const proposal = proposalOf(['Q2', 'Q3'], questions)!;
+    expect(proposal.questions.map(({ n }) => n)).toEqual([2, 3]);
+    expect(proposal.words).toBe('提了 2 道题，还没发给你');
+    expect(proposalOf(['Q7'], questions)).toBeNull();
+    expect(proposalOf(undefined, questions)).toBeNull();
+    expect(proposalOf([], questions)).toBeNull();
+  });
+
+  it('发出去之后点标签去发出的那一组；还有没发的时候只读', () => {
+    expect(proposalOf(ids, [released(1), released(2), released(3)])!.go).toBe(1);
+    expect(proposalOf(ids, [proposed(1, { status: 'cancelled' }), released(2), released(3)])!.go).toBe(2);
+    expect(proposalOf(ids, [released(1), proposed(2), proposed(3)])!.go).toBeNull();
+    expect(proposalOf(ids, [proposed(1, { status: 'cancelled' })])!.go).toBeNull();
+  });
+
+  it('只读时每题写现在怎样：还没发给你、已发给你、已取消', () => {
+    expect(proposedState(proposed(1))).toBe('还没发给你');
+    expect(proposedState(released(1, { status: 'answered' }))).toBe('已发给你');
+    expect(proposedState(proposed(1, { status: 'cancelled' }))).toBe('已取消');
+    expect(proposedState(released(1, { status: 'cancelled' }))).toBe('已取消');
+  });
+
+  it('待发的题不进组、不进「等你回答」；发出去的才算等你回答', () => {
+    const questions = [released(1), proposed(2, { proposedEntry: 7, askedEntry: 7 })];
+    expect(questionGroups(questions).map((group) => group.askedEntry)).toEqual([9]);
+    expect(askBar(questions).rows.map((group) => group.askedEntry)).toEqual([9]);
+    expect(openQuestions(questions).map(({ n }) => n)).toEqual([1]);
+  });
+
+  it('左栏：等你回答的在前（等得最久的先），还没发的在后按题号；写明是谁提的', () => {
+    const rows = waitingRows([
+      proposed(5, { proposedEntry: 12, askedEntry: 12, forWorker: 'web-ui' }),
+      proposed(2),
+      q(1, { status: 'answered' }),
+      q(3, { statusSince: at(3) }),
+      released(4, { statusSince: at(1) }),
+      proposed(6, { status: 'cancelled' }),
+    ]);
+    expect(rows.map((row) => [row.question.n, row.held, row.words])).toEqual([
+      [4, false, '等你回答 · 来自 search-api'],
+      [3, false, '等你回答'],
+      [2, true, '还没发给你 · search-api 提的'],
+      [5, true, '还没发给你 · web-ui 提的'],
+    ]);
   });
 });
 

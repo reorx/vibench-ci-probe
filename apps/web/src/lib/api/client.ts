@@ -1,4 +1,4 @@
-import type { CoordinatorPresenceInput } from '@vibench/http';
+import type { AgentUpdateResponse, AgentVersionsResponse, CoordinatorPresenceInput } from '@vibench/http';
 import { textOpening } from '../text-opening.ts';
 import { headerVersions, type VersionState, withVersionQuery } from '../connection/versions.ts';
 import type { AgentEntry } from './types.ts';
@@ -37,6 +37,7 @@ import type {
   IssueCommentInput,
   IssueCommentResponse,
   WorkbenchList,
+  CoordinatorArtifactAnnotationsResponse,
   CoordinatorBlockResponse,
   CoordinatorDetail,
   CoordinatorOverviewRead,
@@ -64,6 +65,8 @@ import type {
   WorkerDisplayResponse,
   UpdateCoordinatorInput,
   CoordinatorThreadPage,
+  CoordinatorSearchInput,
+  CoordinatorSearchResponse,
   CoordinatorThreadQuery,
   CoordinatorWorkerItemsResponseVNext,
   CoordinatorWorkerItemsQuery,
@@ -668,6 +671,9 @@ export function createApiClient(options: ApiClientOptions = {}) {
     },
     getCoordinatorThread: (id: string, query: CoordinatorThreadQuery = {}) =>
       get<CoordinatorThreadPage>(`${coordinatorPath(id)}/thread${queryString(query)}`),
+    /** Finds words in the whole Thread, whatever of it was read. The words are not in the address. */
+    searchCoordinator: (id: string, input: CoordinatorSearchInput, signal: AbortSignal) =>
+      request<CoordinatorSearchResponse>('POST', `${coordinatorPath(id)}/search`, input, signal),
     /** One entry with its content in full: a page cuts short what is over 64 KiB (`truncated`). */
     getCoordinatorEntry: (id: string, seq: number) =>
       get<CoordinatorEntryResponse>(`${coordinatorPath(id)}/thread/${seq}`),
@@ -681,19 +687,25 @@ export function createApiClient(options: ApiClientOptions = {}) {
      */
     /**
      * `target`: to a Worker (`to`), in its session (`via`), reactivating it when archived; without it the Server
-     * reads an `@name` at the start of the words. The words go as written either way.
+     * reads an `@name` at the start of the words. `refs`: what the words point at, for the Router only (API 175).
+     * The words go as written either way.
      */
     sendCoordinatorMessage: (
       id: string,
       text: string,
       attachments: string[] = [],
-      target: Pick<CoordinatorMessageInput, 'to' | 'via' | 'takenOver' | 'reactivate'> = {},
+      target: Pick<CoordinatorMessageInput, 'to' | 'via' | 'takenOver' | 'reactivate' | 'refs'> = {},
     ) =>
       post<CoordinatorMessageResponse>(`${coordinatorPath(id)}/messages`, {
         text,
         ...(attachments.length > 0 && { attachments }),
         ...target,
       } satisfies CoordinatorMessageInput),
+    /** What the user's messages said of passages of one Artifact version (`A3-2`), oldest first; 404 for none of that ID. */
+    listCoordinatorAnnotations: (id: string, artifact: string) =>
+      get<CoordinatorArtifactAnnotationsResponse>(
+        `${coordinatorPath(id)}/artifacts/${encodeURIComponent(artifact)}/annotations`,
+      ),
     /** Cancels the user's words nobody was given yet; 409 coordinator_message_already_sent when it is too late. */
     cancelCoordinatorMessage: (id: string, seq: number) =>
       post<CoordinatorCancelMessageResponse>(`${coordinatorPath(id)}/messages/${seq}/cancel`),
@@ -1047,6 +1059,12 @@ export function createApiClient(options: ApiClientOptions = {}) {
      */
     listAgents: async (deviceId: string, projectId: string | undefined, refresh = false, agent?: AgentId) =>
       (await get<{ agents: AgentEntry[] }>(agentsPath(deviceId, projectId, refresh, agent))).agents,
+    /** The installed and the newest version of each agent, and its update. Waits for the device when it has to ask it. */
+    listAgentVersions: async (deviceId: string) =>
+      (await get<AgentVersionsResponse>(`/api/devices/${deviceId}/agents/versions`)).versions,
+    /** Answers as soon as the device was told to run the agent's own update command: listAgentVersions says how it goes. */
+    updateAgent: async (deviceId: string, agent: AgentId) =>
+      (await post<AgentUpdateResponse>(`/api/devices/${deviceId}/agents/${agent}/update`)).version,
     /**
      * Ends the planning session and starts a new one that carries this version of the plan out.
      * Without a device it runs where the plan was made. Preparing another device that fails is a

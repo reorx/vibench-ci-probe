@@ -55,6 +55,7 @@ export const ROUTE_WORDS: ReadonlySet<string> = new Set([
   ...['files', 'follow-up-agent-settings', 'herdr', 'history', 'interrupt', 'issue-choices', 'issues', 'items'],
   ...['join', 'link', 'login', 'logout', 'main-branch', 'me', 'merge', 'messages', 'methods', 'monitor'],
   ...[
+    'models',
     'move',
     'now',
     'options',
@@ -102,6 +103,8 @@ export const ROUTE_WORDS: ReadonlySet<string> = new Set([
     'size',
     'switch-model',
     'switch-session',
+    'annotations',
+    'artifacts',
     'context',
     'calls',
     'records',

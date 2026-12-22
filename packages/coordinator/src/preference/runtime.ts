@@ -7,6 +7,7 @@ import { appendEntry } from '../control/thread.ts';
 import { updateCoordinator } from '../store.ts';
 import { loadPreferences } from './load.ts';
 import { effectivePreference, patchPreference } from './effective.ts';
+import { followPreference, type ModelMove, type ModelSkip } from './follow.ts';
 import { firstChoice, resolveModel } from './resolve.ts';
 import type { Patch, Preference } from './schema.ts';
 
@@ -200,6 +201,48 @@ function patch(current: Preference, input: Patch, catalog: AgentCatalog, at: str
   if (problems.length) throw new PreferenceError('invalid', problems.join('\n'));
   return { preference: { ...patchPreference(current, input, catalog, by), appliedAt: at }, dropped: [] };
 }
+/**
+ * The device's models changed: every entry resolved again, kept with a record on the Thread for reference.
+ * Nothing is written when no entry changes, the Coordinator ended or is from before preferences, or the
+ * Router would be left without a model. Sessions already open keep theirs.
+ */
+export function followCatalog(
+  ctx: Ctx,
+  tx: Tx,
+  id: string,
+  catalog: AgentCatalog,
+): { moved: ModelMove[]; skipped: ModelSkip[] } {
+  const nothing = { moved: [], skipped: [] };
+  const row = coordinatorRow(tx, id);
+  if (row?.status !== 'open' || !row.preference) return nothing;
+  const { preference: followed, moved, skipped } = followPreference(row.preference, catalog);
+  if (!moved.length && !skipped.length) return nothing;
+  if (!firstChoice(followed.router.models)) return nothing;
+  const { preference, defaults } = applyPreference(
+    { ...followed, appliedAt: ctx.now() },
+    row.defaults.router.provider,
+    catalog,
+  );
+  updateCoordinator(tx, id, { preference, defaults });
+  appendSystemEvent(ctx, tx, id, { event: 'models_changed', moved, skipped, preference });
+  return { moved, skipped };
+}
+function appendSystemEvent(ctx: Ctx, tx: Tx, id: string, content: { event: string } & Record<string, unknown>) {
+  appendEntry(ctx, tx, id, {
+    at: ctx.now(),
+    kind: 'system.event',
+    from: 'system',
+    to: 'router',
+    expects: 'info',
+    links: [],
+    content,
+    byBatch: null,
+    byAttempt: null,
+    sessionId: null,
+    turn: null,
+    source: null,
+  });
+}
 export function changePreference(
   ctx: Ctx,
   tx: Tx,
@@ -221,19 +264,6 @@ export function changePreference(
   const next = applyPreference(preference, provider, catalog);
   updateCoordinator(tx, id, { ...next, features: { ...row.features, ...next.features }, updatedAt: ctx.now() });
   if (inspection && by === 'session')
-    appendEntry(ctx, tx, id, {
-      at: ctx.now(),
-      kind: 'system.event',
-      from: 'system',
-      to: 'router',
-      expects: 'info',
-      links: [],
-      content: { event: 'preference_changed', preference, dropped },
-      byBatch: null,
-      byAttempt: null,
-      sessionId: null,
-      turn: null,
-      source: null,
-    });
+    appendSystemEvent(ctx, tx, id, { event: 'preference_changed', preference, dropped });
   return { preference, dropped };
 }

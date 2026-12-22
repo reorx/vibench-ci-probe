@@ -29,10 +29,22 @@ function reminderBase(tx: Tx, coordinatorId: string, asked: string, last: string
 export function questionClock(ctx: Ctx, tx: Tx, coordinatorId: string, now: string): void {
   const rows = questions(tx, coordinatorId);
   const open = rows.filter((q) => q.status === 'open');
-  const first = open[0];
+  const first = open.sort((a, b) => a.askedEntry - b.askedEntry)[0];
   if (!first) return;
 
-  const asked = rows.reduce((latest, q) => (q.createdAt > latest ? q.createdAt : latest), first.createdAt);
+  // A proposal can be older than every open group. Only a new notice resets the clock.
+  const asked =
+    tx
+      .select({ at: max(crdNotices.createdAt) })
+      .from(crdNotices)
+      .where(
+        and(
+          eq(crdNotices.coordinatorId, coordinatorId),
+          eq(crdNotices.event, 'question'),
+          eq(crdNotices.occurrence, 1),
+        ),
+      )
+      .get()?.at ?? first.statusSince;
   // Only the backoff count resets. Keep numbering across groups, ignoring legacy question repeats.
   const reminders = tx
     .select({
@@ -59,7 +71,7 @@ export function questionClock(ctx: Ctx, tx: Tx, coordinatorId: string, now: stri
       forWorker: first.forWorker,
       askedEntry: first.askedEntry,
       count: open.length,
-      waitedMs: Date.parse(now) - Date.parse(group.createdAt),
+      waitedMs: Date.parse(now) - Date.parse(first.statusSince),
     },
     at: now,
   });

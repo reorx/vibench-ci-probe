@@ -4,6 +4,7 @@ import {
   ArrowUpCircle,
   Cable,
   ChevronDown,
+  Cpu,
   HardDrive,
   House,
   Laptop,
@@ -27,6 +28,7 @@ import { hosted } from '@/app/runtime.ts';
 import { useTheme } from '@/app/theme.tsx';
 import { useLogout } from '@/app/use-logout.ts';
 import { AccountMenuContext, logoutFault, THEMES } from '@/components/app-header.tsx';
+import { COMMUNITY_URL, DiscordMark } from '@/components/community.tsx';
 import { ApiFault } from '@/components/panel.tsx';
 import type { ThemeChoice } from '@/lib/theme.ts';
 import { connectionWay } from '@/lib/tunnel/connection-notice.ts';
@@ -96,6 +98,12 @@ function MenuItems({ children }: { children: ReactNode }) {
         </Link>
       </Drop.Item>
       <Drop.Item asChild>
+        <Link to={paths.models()}>
+          <Cpu />
+          模型
+        </Link>
+      </Drop.Item>
+      <Drop.Item asChild>
         <Link to={paths.storage()}>
           <HardDrive />
           存储
@@ -158,6 +166,13 @@ function MenuItems({ children }: { children: ReactNode }) {
           断开这台主机
         </Drop.Item>
       )}
+      <Drop.Item asChild>
+        <a href={COMMUNITY_URL} target="_blank" rel="noopener noreferrer">
+          <DiscordMark size={15} />
+          Discord 社区
+          <small>更新和交流 ↗</small>
+        </a>
+      </Drop.Item>
       <Drop.Item onSelect={() => feedback(captureFeedback)}>
         <MessageSquare />
         反馈问题

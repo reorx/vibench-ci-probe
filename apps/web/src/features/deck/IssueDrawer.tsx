@@ -1,7 +1,9 @@
 import { ChevronDown, CornerDownLeft, Flag, Paperclip, Pencil, Play, X } from 'lucide-react';
-import { type RefObject, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { type MouseEvent, type RefObject, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Link } from 'react-router';
 import { useDeckIssue } from '@/app/queries.ts';
+import { DEAD_LINK_ATTRIBUTE } from '@/components/DeadLink.tsx';
+import { Prose } from '@/components/Prose.tsx';
 import { FileChip } from '@/features/files/FileChip.tsx';
 import { FileDialog, opensInViewer } from '@/features/files/FileViewer.tsx';
 import type { DeckCoordinatorRef, DeckIssueDetail, DeckIssueResponse, FileRef } from '@/lib/api/types.ts';
@@ -151,9 +153,7 @@ export function IssueContent({ data, scope, onTag, onVisit, dialog }: ContentPro
             <button className="dk-issue-title" aria-label="编辑标题" onClick={() => start('title')}>
               {issue.title}
             </button>
-            <button className="dk-issue-description" aria-label="编辑描述" onClick={() => start('description')}>
-              {issue.description.trim() ? issue.description : <span>没有描述，点这里写</span>}
-            </button>
+            <Description text={issue.description} onEdit={() => start('description')} />
             {issue.attachments.length > 0 && (
               <div className="dk-issue-files">
                 <IssueFiles issue={issue} view={dialog?.view} />
@@ -241,6 +241,34 @@ export function IssueContent({ data, scope, onTag, onVisit, dialog }: ContentPro
         </dl>
       </aside>
     </>
+  );
+}
+
+/**
+ * The description as it reads; a click on it edits what was written. The button lies under the words, not
+ * around them: a link in them is followed, and they can be selected (the next click only lets go of them).
+ */
+function Description({ text, onEdit }: { text: string; onEdit: () => void }) {
+  if (!text.trim())
+    return (
+      <button className="dk-issue-description" aria-label="编辑描述" onClick={onEdit}>
+        <span className="dk-issue-none">没有描述，点这里写</span>
+      </button>
+    );
+  function click(e: MouseEvent<HTMLElement>) {
+    const hit = e.target as Element;
+    // What a dead link says is drawn outside of this, and its clicks still arrive here.
+    if (!e.currentTarget.contains(hit) || hit.closest(`a, [${DEAD_LINK_ATTRIBUTE}]`)) return;
+    // A press of the key has no `detail`; a drag over the words ends in a click too.
+    const selection = getSelection();
+    if (e.detail > 0 && selection && !selection.isCollapsed && e.currentTarget.contains(selection.anchorNode)) return;
+    onEdit();
+  }
+  return (
+    <div className="dk-issue-description" onClick={click}>
+      <button className="dk-issue-rewrite" aria-label="编辑描述" />
+      <Prose text={text} />
+    </div>
   );
 }
 

@@ -1,4 +1,5 @@
 import {
+  composePointedMessage,
   composeDeckStart,
   deckIssue,
   coordinatorComments,
@@ -50,6 +51,26 @@ const userText = fc.oneof(
     .array(fc.oneof(hostile, fc.string({ unit: 'binary', maxLength: 8 })), { maxLength: 12 })
     .map((parts) => parts.join('')),
 );
+
+it('preserves the body and every annotation exactly once, leaving unpointed words untouched', () => {
+  const id = fc.integer({ min: 1, max: 9999 });
+  const ref = fc.oneof(
+    fc.record({ to: id.map((n) => 'E:' + n), from: fc.constant('notes'), excerpt: userText }),
+    fc.record({ to: id.map((n) => 'A' + n + '-1'), quote: userText.map((s) => '选' + s), text: userText }),
+  );
+  fc.assert(
+    fc.property(userText, fc.array(ref, { minLength: 1, maxLength: 50 }), (raw, refs) => {
+      expect(composePointedMessage(raw)).toBe(raw);
+      expect(composePointedMessage(raw, [])).toBe(raw);
+      // Distinguish equal and empty inputs from occurrences in the generated headings or quotations.
+      const text = ' \n【正文】' + raw + '，！\n ';
+      const tagged = refs.map((r, i) => ('text' in r ? { ...r, text: ' 【批注' + i + '】' + r.text + '\n ' } : r));
+      const result = composePointedMessage(text, tagged);
+      expect(result.split(text)).toHaveLength(2);
+      for (const r of tagged) if ('text' in r) expect(result.split(r.text)).toHaveLength(2);
+    }),
+  );
+});
 
 it('keeps the ordered selection separate from arbitrary first words and hand-written lookalikes', () => {
   fc.assert(

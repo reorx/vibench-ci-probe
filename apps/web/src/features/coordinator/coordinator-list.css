@@ -77,8 +77,18 @@
 .crd.clist-body .dk-list .row[aria-current] { background: var(--fill); cursor: default; }
 .crd.clist-body .dk-list .row[aria-current] .t1 { color: var(--text-1); }
 .crd.clist-body .dk-list-fold { padding-inline: 8px; }
-/* Ended: the second line already says when, so the end of the first is for 重新打开. */
+/* ⋯ is at the end of the second line, whose words make room: the project's name is cut first. */
+.crd.clist-body .dk-act { right: 8px; }
+.crd.clist-body .dk-act-row:is(:hover, :has(:focus-visible), .is-open) > .row .t2 { margin-right: 52px; }
+.crd.clist-body .dk-act-row:has(> .dk-act:not(.more)) > .row .t2 { margin-right: 74px; }
+.crd.clist-body .dk-act-row.is-held > .row[aria-current] .t1 { color: var(--dk-muted); }
+.crd.clist-body .cmd-err.in-list { padding-inline: 8px; }
+/* Under 最近结束的 the second line already says when, so the end of the first is for 重新打开. */
+.crd.clist-body .dk-ended-row { position: relative; }
+.crd.clist-body .dk-ended-row .row .t1 { color: var(--dk-muted); }
 .crd.clist-body .dk-ended-row .dk-reopen {
+  position: absolute;
+  border-radius: 6px;
   right: 6px;
   top: 5px;
   padding: 1px 8px;
@@ -87,10 +97,10 @@
   font-size: 12.5px;
   line-height: 18px;
 }
-.crd.clist-body .dk-ended-row .row { padding-right: 8px; }
 .crd.clist-body .dk-ended-row .t1 { margin-right: 74px; }
 @media (hover: hover) {
-  .crd.clist-body .dk-ended-row:not(:hover, :focus-within):not(:has(:disabled)) .t1 { margin-right: 0; }
+  .crd.clist-body .dk-ended-row:not(:hover, :focus-within, .is-open) .dk-reopen:not([aria-disabled=true]) { opacity: 0; }
+  .crd.clist-body .dk-ended-row:not(:hover, :focus-within):not(:has([aria-disabled=true])) .t1 { margin-right: 0; }
 }
 
 .start-shade {

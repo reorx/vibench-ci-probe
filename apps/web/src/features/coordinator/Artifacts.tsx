@@ -1,20 +1,23 @@
-import { Fragment, useContext, useState } from 'react';
+import { Fragment, useContext, useState, useSyncExternalStore } from 'react';
 import type { CoordinatorArtifact } from '../../lib/api/types.ts';
 import {
   allCleared,
   type ArtifactKind,
   artifactFiles,
   artifactGroups,
+  artifactId,
   artifactKind,
   KIND_WORDS,
   newerThan,
   storedArtifact,
   storedId,
 } from '../../lib/coordinator-artifacts.ts';
+import { unsentOf } from '../../lib/coordinator-annotations.ts';
+import { isCancelled, type ThreadEntry } from '../../lib/coordinator-thread.ts';
 import { shortSpan } from '../../lib/coordinator-work.ts';
 import { HoverTip } from './HoverTip.tsx';
 import type { WorkerView } from '../../lib/coordinator-view.ts';
-import { Artifacts, Ic, Section, WorkerName } from './parts.tsx';
+import { type ArtifactAccess, Artifacts, Ic, Section, WorkerName } from './parts.tsx';
 
 // The Artifacts where the page lists them (kb/docs/coordinator/ui/02-work.md): the left column
 // and the tags under a Worker's reply and on the answer panel. Each opens the
@@ -32,6 +35,24 @@ const ICON: Record<ArtifactKind, string> = {
 function KindIcon({ mime }: { mime: string | undefined }) {
   const kind = mime === undefined ? 'other' : artifactKind(mime);
   return <span className={`ic ic-${ICON[kind]}`} role="img" aria-label={KIND_WORDS[kind]} />;
+}
+
+const never = () => () => undefined;
+
+/** What is written on these versions (the latest first) and not sent, as their tag says it; null for nothing. */
+function useUnsent(versions: readonly CoordinatorArtifact[]): string | null {
+  const { unsent } = useContext(Artifacts);
+  return useSyncExternalStore(unsent?.subscribe ?? never, () =>
+    unsent ? (unsentOf(versions, unsent.count)?.words ?? null) : null,
+  );
+}
+
+/** How many annotations of these messages were cancelled with them and wait among those not sent. */
+export function useTakenBack(entries: readonly ThreadEntry[]): number {
+  const { unsent } = useContext(Artifacts);
+  return useSyncExternalStore(unsent?.subscribe ?? never, () =>
+    unsent ? entries.reduce((sum, entry) => sum + (isCancelled(entry) ? unsent.back(entry) : 0), 0) : 0,
+  );
 }
 
 /** How many rows by time are listed before 「显示其余 N 个」. */
@@ -123,9 +144,11 @@ function Row({
   versions: readonly CoordinatorArtifact[];
   gone: boolean;
   now: Date;
-  onOpen?: (artifact: CoordinatorArtifact) => void;
+  onOpen?: ArtifactAccess['open'];
 }) {
   const artifact = versions[0]!;
+  const { unsent } = useContext(Artifacts);
+  const waiting = useUnsent(versions);
   const id = `A${artifact.n}`;
   const cleared = artifact.clearedAt !== null;
   const given = {
@@ -147,10 +170,17 @@ function Row({
         <span className="t2">
           <WorkerName name={artifact.worker} workers={workers} />
           {versions.length > 1 ? ` · 共 ${versions.length} 版` : null}
+          {artifact.files.length > 0 ? ` · 另带 ${artifact.files.length} 个文件` : null}
           {cleared && !gone ? (
             <>
               {' · '}
               <span className="whitespace-nowrap">内容已清理</span>
+            </>
+          ) : null}
+          {waiting ? (
+            <>
+              {' · '}
+              <span className="un whitespace-nowrap">{waiting}</span>
             </>
           ) : null}
         </span>
@@ -159,7 +189,15 @@ function Row({
     </>
   );
   return onOpen ? (
-    <button type="button" {...given} onClick={() => onOpen(artifact)}>
+    <button
+      type="button"
+      {...given}
+      onClick={() => {
+        // To the version they are written on, with the list beside it.
+        const held = unsent && unsentOf(versions, unsent.count);
+        onOpen(held?.artifact ?? artifact, undefined, held ? {} : undefined);
+      }}
+    >
       {body}
     </button>
   ) : (
@@ -171,21 +209,25 @@ function Row({
  * Artifacts as tags, by the IDs a record holds (`A3-1`, a bare one from before versions): under the reply of the
  * turn that submitted them, and as what a Question is asked with. A tag is that very version and opens the viewer
  * on these Artifacts; one the file has a newer version of says so. One not in the list yet (the reply read before
- * the overview) or without a viewer only shows. Past `max`, 「还有 N 个」 opens the next one.
+ * the overview) or without a viewer only shows. Past `max`, 「还有 N 个」 opens the next one. `reminds`: one with
+ * annotations written on it and not sent says so (the Thread's; the answer panel's never do).
  */
 export function ArtifactChips({
   items,
   max = Number.POSITIVE_INFINITY,
   label,
+  reminds = false,
 }: {
-  items: readonly { id: string; title?: string }[];
+  /** `files`: how many files it brought, as the record says; the list's version says it when it is there. */
+  items: readonly { id: string; title?: string; files?: number }[];
   max?: number;
   label: string;
+  reminds?: boolean;
 }) {
-  const { list, open } = useContext(Artifacts);
-  const tags = items.map(({ id, title }) => {
+  const { list, open, unsent } = useContext(Artifacts);
+  const tags = items.map(({ id, title, files }) => {
     const artifact = storedArtifact(id, list);
-    return { id: storedId(id), artifact, words: title ?? artifact?.title ?? '' };
+    return { id: storedId(id), artifact, words: title ?? artifact?.title ?? '', files: artifact?.files.length ?? files ?? 0 };
   });
   const among = tags.flatMap(({ artifact }) => artifact ?? []);
   const shown = tags.slice(0, max);
@@ -193,18 +235,26 @@ export function ArtifactChips({
   const next = tags[shown.length]?.artifact;
   return (
     <span className="achips" role="group" aria-label={label}>
-      {shown.map(({ id, artifact, words }) => {
+      {shown.map(({ id, artifact, words, files }) => {
         const body = (
           <>
             <KindIcon mime={artifact?.mime} />
             <span className="id">{id}</span>
             <span className="at">{words}</span>
+            {files > 0 ? <span className="nv">另带 {files} 个文件</span> : null}
             {artifact && newerThan(artifact, list) ? <span className="nv">有新版</span> : null}
+            {artifact && reminds ? <Unsent artifact={artifact} /> : null}
           </>
         );
         return artifact && open ? (
           <HoverTip key={id} tip={words} named>
-            <button type="button" className="achip" onClick={() => open(artifact, among)}>
+            <button
+              type="button"
+              className="achip"
+              onClick={() =>
+                open(artifact, among, reminds && unsent?.count(artifactId(artifact)) ? {} : undefined)
+              }
+            >
               {body}
             </button>
           </HoverTip>
@@ -223,4 +273,10 @@ export function ArtifactChips({
       )}
     </span>
   );
+}
+
+/** At the end of a version's tag: what is written on it and not sent. */
+function Unsent({ artifact }: { artifact: CoordinatorArtifact }) {
+  const waiting = useUnsent([artifact]);
+  return waiting ? <span className="nv un">{waiting}</span> : null;
 }

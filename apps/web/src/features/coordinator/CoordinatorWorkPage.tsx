@@ -16,6 +16,7 @@ import type {
   CoordinatorTaskVNext,
 } from '../../lib/api/types.ts';
 import type { DraftStore } from '../../lib/coordinator-draft.ts';
+import type { AskSearch } from '../../lib/coordinator-search.ts';
 import { LocalImage, type LocalImageView, OpenLocalImage } from '../attachments/AttachmentStrip.tsx';
 import { FileLinks, type MessageFileLinks, OpenFiles } from './MessageFiles.tsx';
 import { SentMessages } from './SentMessage.tsx';
@@ -31,7 +32,8 @@ import { LeftColumn } from './LeftColumn.tsx';
 import { DebugCalls } from './DebugCalls.tsx';
 import { useViewSettings, ViewSettings } from './ViewSettings.tsx';
 import type { ListToggle } from './WorkHead.tsx';
-import { Artifacts, GoQuestion, RecordLinks } from './parts.tsx';
+import { type ArtifactAccess, Artifacts, GoQuestion, RecordLinks, type UnsentAnnotations } from './parts.tsx';
+import type { AnnotationFocus } from './use-annotating.ts';
 import type { RecapSending } from './RecapStart.tsx';
 import { useRecordDetails } from './RecordDetail.tsx';
 import { AnswerPanel, answersOf, type GroupAnswering } from './AnswerPanel.tsx';
@@ -45,6 +47,7 @@ import './mobile.css';
 import './deck-work.css';
 import './answer-panel.css';
 import './thread-nav.css';
+import './reply.css';
 
 // The three columns (kb/docs/coordinator/ui/00-layout.md) share their content with the phone:
 // the Thread stays mounted with its sides as overlays. Display only: whoever renders
@@ -106,6 +109,8 @@ export interface CoordinatorActions {
     input: import('@/lib/api/types.ts').CoordinatorRouterModelInput,
   ) => Promise<RouterSwitchAnswer>;
   onSwitchRouter?: () => Promise<RouterSwitchAnswer>;
+  /** Finds messages in the whole history; as long as the Coordinator is there, ended or not. */
+  onSearch?: AskSearch;
   /** Display preferences stay editable after the Coordinator ends. */
   onWorkerDisplay?: WorkerDisplayAction;
   onArchiveWorker?: (name: string) => Promise<void>;
@@ -127,13 +132,17 @@ export interface FileView {
   onClose: () => void;
   /** A Worker named in the viewer: it closes, the Workers column goes to its session. */
   onWorker: (name: string) => void;
+  /** Opened for the annotations of the version shown; `entry`: those a message sent. */
+  focus?: AnnotationFocus;
+  /** A message of the Thread named in the viewer: it closes, the Thread goes to it. */
+  onThread?: (entry: number) => void;
 }
 
 /** The viewer's group as held: Artifacts by full ID, so a list read again does not shift what is shown. */
 type Viewing =
   | { kind: 'issue'; issueId: string; files: FileRef[]; index: number }
   | { kind: 'draft'; image: LocalImageView }
-  | { kind: 'artifacts'; ids: readonly string[]; index: number }
+  | { kind: 'artifacts'; ids: readonly string[]; index: number; focus?: AnnotationFocus }
   | { kind: 'files'; files: readonly CoordinatorAttachment[]; index: number };
 
 export interface CoordinatorWorkPageProps extends CoordinatorActions {
@@ -192,6 +201,8 @@ export interface CoordinatorWorkPageProps extends CoordinatorActions {
    * holds the data gives it; without it the Artifacts and the attachments are listed and do not open.
    */
   viewer?: (view: FileView) => ReactNode;
+  /** Annotations written in the viewer and not sent: the files' tags and rows say so. */
+  unsentAnnotations?: UnsentAnnotations;
   onHome?: () => void;
   /** A line under the Thread's head, for 设置向导; `menu` opens the title menu. */
   strip?: (menu: () => void) => ReactNode;
@@ -238,6 +249,7 @@ export function CoordinatorWorkPage({
   attachments,
   files,
   viewer,
+  unsentAnnotations,
   onHome,
   strip,
   list,
@@ -395,9 +407,9 @@ export function CoordinatorWorkPage({
     setViewing(value);
     mobile?.open('viewer');
   };
-  const openArtifact = (opened: CoordinatorArtifact, among?: readonly CoordinatorArtifact[]) => {
+  const openArtifact: ArtifactAccess['open'] = (opened, among, focus) => {
     const group = viewGroup(work.artifacts, opened, among);
-    showFile({ kind: 'artifacts', ids: group.map(artifactId), index: group.indexOf(opened) });
+    showFile({ kind: 'artifacts', ids: group.map(artifactId), index: group.indexOf(opened), focus });
   };
   const visible = mobile && mobile.layer !== 'viewer' ? null : viewing;
   const viewed =
@@ -408,7 +420,11 @@ export function CoordinatorWorkPage({
         : [];
   const close = () => (mobile ? mobile.close() : setViewing(null));
   const routerInput = useRef<HTMLTextAreaElement>(null);
-  const records = useRecordDetails(work, mobile, onOpenWorker);
+  const goEntry = (seq: number, center?: boolean) => {
+    if (!mobile) setPanel(null);
+    setJump((held) => ({ entry: seq, center, token: (held?.token ?? 0) + 1 }));
+  };
+  const records = useRecordDetails(work, mobile, onOpenWorker, goEntry);
   const [origin, setOrigin] = useState<{ opener: HTMLElement; comment?: Parameters<OpenIssue>[2]; n: number }>();
   useEffect(() => {
     if (!issueNavigation?.number) setOrigin(undefined);
@@ -423,7 +439,10 @@ export function CoordinatorWorkPage({
   // What the Thread's blocks read from here stays the same while it does: they are skipped then (stable.ts).
   const toQuestion = useStable(goQuestion);
   const open = useStableOptional(viewer ? openArtifact : undefined);
-  const artifacts = useMemo(() => ({ list: work.artifacts, open }), [work.artifacts, open]);
+  const artifacts = useMemo(
+    () => ({ list: work.artifacts, open, unsent: unsentAnnotations }),
+    [work.artifacts, open, unsentAnnotations],
+  );
   const openFiles = useStableOptional(
     viewer
       ? (sent: readonly CoordinatorAttachment[], index: number) => showFile({ kind: 'files', files: sent, index })
@@ -468,6 +487,7 @@ export function CoordinatorWorkPage({
                   tasks={work.tasks}
                   decisions={work.decisions}
                   artifacts={work.artifacts}
+                  questions={work.questions}
                   workers={work.workers}
                   fresh={freshTasks}
                   focusFlag={focus?.kind === 'flag' ? focus.n : null}
@@ -492,10 +512,7 @@ export function CoordinatorWorkPage({
                   onCompose={onCompose}
                   onSend={onSend}
                   onCommand={onCommand}
-                  onEntry={(seq) => {
-                    if (!mobile) setPanel(null);
-                    setJump((held) => ({ entry: seq, token: (held?.token ?? 0) + 1 }));
-                  }}
+                  onEntry={goEntry}
                   readEntry={answering?.readEntry}
                   sentTo={sentTo}
                   attachments={attachments}
@@ -587,15 +604,24 @@ export function CoordinatorWorkPage({
                 files: viewed,
                 list: work.artifacts,
                 index: Math.min(visible.index, viewed.length - 1),
-                onIndex: (index) => setViewing({ ...visible, index }),
+                onIndex: (index) =>
+                  setViewing(
+                    visible.kind === 'artifacts' ? { ...visible, index, focus: undefined } : { ...visible, index },
+                  ),
                 onVersion: (id) => {
                   if (visible.kind === 'artifacts')
-                    setViewing({ ...visible, ids: visible.ids.with(visible.index, id) });
+                    setViewing({ ...visible, ids: visible.ids.with(visible.index, id), focus: undefined });
                 },
                 onClose: close,
+                focus: visible.kind === 'artifacts' ? visible.focus : undefined,
+                onThread: (entry) => {
+                  close();
+                  goEntry(entry, true);
+                },
                 onWorker: (name) => {
                   if (mobile) return mobile.workerPanel(name, undefined, true);
                   close();
+                  if (records.dialog) records.close();
                   onOpenWorker(name);
                 },
               })

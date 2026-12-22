@@ -2,6 +2,7 @@ import { CancelledError, replaceEqualDeep, type QueryClient } from '@tanstack/re
 import { ApiError, type ApiClient } from './api/client.ts';
 import type {
   ClaudeProvider,
+  CoordinatorArtifactAnnotationsResponse,
   WorkerDisplayInput,
   CoordinatorBlockSummary,
   CreateCoordinatorInput,
@@ -19,7 +20,8 @@ import type {
   CoordinatorThreadQuery,
   CoordinatorUpdatedEvent,
 } from './api/types.ts';
-import type { ThreadEntry } from './coordinator-thread.ts';
+import { isCancelled, type ThreadEntry } from './coordinator-thread.ts';
+import { workerViews } from './coordinator-view.ts';
 import {
   applyEntry,
   applyRead,
@@ -81,8 +83,11 @@ export type CoordinatorThreadCache = ThreadCache<ThreadEntry, CoordinatorBlockSu
 /** What of the Thread's cache the work page draws (threadShown). */
 export type CoordinatorThreadShown = ThreadShown<ThreadEntry, CoordinatorBlockSummary>;
 
-/** Whom the user's words go to besides the Router (POST /messages `to`, `via`, `reactivate`). */
-type Target = Pick<CoordinatorMessageInput, 'to' | 'via' | 'takenOver' | 'reactivate'>;
+/**
+ * Whom the user's words go to besides the Router (POST /messages `to`, `via`, `reactivate`), or what words to the
+ * Router point at (`refs`).
+ */
+type Target = Pick<CoordinatorMessageInput, 'to' | 'via' | 'takenOver' | 'reactivate' | 'refs'>;
 
 /** Which read wrote a part. */
 interface Stamp {
@@ -172,6 +177,8 @@ export class CoordinatorSync {
   /** Rows pushed while the list was not read yet: merged into it when it is. */
   private readonly early = new Map<string, { summary: CoordinatorSummary; stamp: Stamp }>();
   private observer: RoundObserver | undefined;
+  /** Who is told once a message the user asked to cancel is cancelled, by Coordinator and the message's seq. */
+  private readonly cancels = new Map<string, Map<number, (entry: ThreadEntry) => void>>();
 
   constructor(queryClient: QueryClient, api: CoordinatorApi, catchUpSession: (sessionId: string) => Promise<void>) {
     this.queryClient = queryClient;
@@ -502,18 +509,71 @@ export class CoordinatorSync {
     }
   }
 
-  send(id: string, text: string, attachments: string[] = [], target?: Target): Promise<ThreadEntry> {
+  async send(id: string, text: string, attachments: string[] = [], target?: Target): Promise<ThreadEntry> {
     // Without a target the words go as before: three arguments, the Server reads an @name itself.
-    return this.entryCommand(id, () =>
+    const entry = await this.entryCommand(id, () =>
       target
         ? this.api.sendCoordinatorMessage(id, text, attachments, target)
         : this.api.sendCoordinatorMessage(id, text, attachments),
     );
+    if (target?.refs) this.annotated(id, entry);
+    return entry;
   }
 
-  /** Cancels words not given to anyone yet. Too late or not, the Thread is read again and shows what became of them. */
-  cancelMessage(id: string, seq: number): Promise<ThreadEntry> {
-    return this.entryCommand(id, () => this.api.cancelCoordinatorMessage(id, seq));
+  /** What a message said of Artifacts joins what the viewer lists of those versions, before they are read again. */
+  private annotated(id: string, entry: ThreadEntry): void {
+    if (entry.kind !== 'user.message') return;
+    const passages = entry.content.refs?.filter((ref) => 'quote' in ref) ?? [];
+    for (const [artifact, refs] of Map.groupBy(passages, ({ to }) => to)) {
+      const queryKey = queryKeys.coordinatorAnnotations(id, artifact);
+      this.queryClient.setQueryData<CoordinatorArtifactAnnotationsResponse>(
+        queryKey,
+        (held) =>
+          held && {
+            annotations: [
+              ...held.annotations.filter((each) => each.entry !== entry.seq),
+              ...refs.map(({ quote, text }) => ({ entry: entry.seq, at: entry.at, quote, text })),
+            ],
+          },
+      );
+      void this.queryClient.invalidateQueries({ queryKey });
+    }
+  }
+
+  /**
+   * Cancels words not given to anyone yet. Too late or not, the Thread is read again and shows what became of them.
+   * `cancelled` is given the message in full once it is known to be cancelled: by the answer, or by the Thread when
+   * the answer was lost. Never when it went.
+   */
+  async cancelMessage(id: string, seq: number, cancelled: (entry: ThreadEntry) => void = () => {}): Promise<ThreadEntry> {
+    const waiting = this.cancels.get(id) ?? new Map<number, typeof cancelled>();
+    this.cancels.set(id, waiting.set(seq, cancelled));
+    const entry = await this.entryCommand(id, () => this.api.cancelCoordinatorMessage(id, seq));
+    // An answer an earlier connection asked for is not in the Thread yet, but it says so all the same.
+    this.settleCancel(id, entry);
+    return entry;
+  }
+
+  /** The message is cancelled: what it said of Artifacts is not said any more, and who asked is told, once. */
+  private settleCancel(id: string, entry: ThreadEntry): void {
+    const cancelled = this.cancels.get(id)?.get(entry.seq);
+    if (!cancelled) return;
+    this.cancels.get(id)!.delete(entry.seq);
+    const queryKey = queryKeys.coordinatorAnnotations(id);
+    this.queryClient.setQueriesData<CoordinatorArtifactAnnotationsResponse>(
+      { queryKey },
+      (held) => held && { annotations: held.annotations.filter((each) => each.entry !== entry.seq) },
+    );
+    void this.queryClient.invalidateQueries({ queryKey });
+    if (!entry.truncated) return cancelled(entry);
+    this.api.getCoordinatorEntry(id, entry.seq).then(
+      (read) => cancelled(read.entry),
+      (error: unknown) => {
+        // The next read of the Thread tries again.
+        this.cancels.get(id)?.set(entry.seq, cancelled);
+        console.warn('could not read the cancelled message', error);
+      },
+    );
   }
 
   /** Interrupts a Worker's turn; the record of the request goes into the Thread. */
@@ -597,6 +657,20 @@ export class CoordinatorSync {
     return this.partsCommand(id, () => this.api.endCoordinator(id));
   }
 
+  /**
+   * What an End would cut short, as it stands now: a list's row counts the working Workers and says nothing of
+   * the queue or the reminders. Only read: nothing is kept of a Coordinator that is not open here.
+   */
+  async endFacts(id: string) {
+    const { detail } = await this.overview(id);
+    const { router, reminders } = detail;
+    return {
+      workers: workerViews(detail.workers, detail.workerStates),
+      routerBusy: router.state === 'processing' || router.pending.count > 0,
+      reminders,
+    };
+  }
+
   reopen(id: string): Promise<void> {
     return this.partsCommand(id, () => this.api.reopenCoordinator(id));
   }
@@ -665,6 +739,7 @@ export class CoordinatorSync {
     this.gen += 1;
     this.dropRuns();
     this.early.clear();
+    this.cancels.clear();
   }
 
   /** Another server, another cache (the stories, between one and the next). */
@@ -844,7 +919,12 @@ export class CoordinatorSync {
   private changeThread(id: string, change: (cache: CoordinatorThreadCache) => CoordinatorThreadCache): void {
     const held = this.thread(id);
     const next = change(held);
-    if (held !== next) this.queryClient.setQueryData(queryKeys.coordinatorThread(id), next);
+    if (held === next) return;
+    this.queryClient.setQueryData(queryKeys.coordinatorThread(id), next);
+    for (const seq of [...(this.cancels.get(id)?.keys() ?? [])]) {
+      const entry = next.entries.get(seq)?.value;
+      if (entry && isCancelled(entry)) this.settleCancel(id, entry);
+    }
   }
 
   private async command<T>(id: string, run: () => Promise<T>, apply: (answer: T) => void): Promise<void> {

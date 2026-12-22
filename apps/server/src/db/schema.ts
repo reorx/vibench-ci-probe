@@ -1646,7 +1646,7 @@ const storageTables = {
     claude_runtime_settings agent_quota submissions session_reports appearance_settings setup_guide issue_choices issue_queue
     device_samples cli_clients crd_assignments crd_batch_attempts crd_batches crd_coordinators crd_decisions
     crd_entries crd_flags crd_router_sessions crd_tasks crd_worker_sessions crd_workers crd_task_notes crd_notices
-    crd_questions claude_api_credentials crd_artifacts crd_attachments crd_reply_files removed_plan_requests
+    crd_questions claude_api_credentials crd_artifacts crd_artifact_files crd_attachments crd_reply_files removed_plan_requests
     crd_reminders crd_read_marks issue_revisions issue_runs kanban_placements issues issue_attention_spans
     issue_run_activities issue_timeline_counter issue_activities coordinator_issues coordinator_notice_deliveries
     coordinator_report_labels coordinator_report_rewrites`,

@@ -21,10 +21,20 @@ import { CLAUDE_AUTH_UNAVAILABLE, claudeAuthLaunch, withoutClaudeAuth, type Clau
 import { redactClaudeMessage, redactNativeId, redactToolInput, redactToolName } from './message-redaction.ts';
 import { claudeRuntimeOptions, withRuntimeEnv, type ClaudeRuntimeOptions } from './runtime.ts';
 import { agentEnvironment } from '../environment.ts';
+import { agentVersion, updateAgent, type CommandLine } from '../maintenance.ts';
+import { claudeReleases } from '../releases.ts';
 import { assertMcpCredentials, mcpHosts } from '../mcp.ts';
 import { randomUUID, type UUID } from 'node:crypto';
 import { statSync } from 'node:fs';
-import type { AgentInspection, JsonObject, McpServer, ResumeHandle, SessionImage } from '@vibench/protocol';
+import type {
+  AgentInspection,
+  AgentUpdateReport,
+  AgentVersionReport,
+  JsonObject,
+  McpServer,
+  ResumeHandle,
+  SessionImage,
+} from '@vibench/protocol';
 import type { EventPayload } from '@vibench/sessions';
 import { CommandError } from '../../errors.ts';
 import type { Logger } from '../../log.ts';
@@ -80,6 +90,8 @@ export class SdkDriver implements AgentDriver {
     /** Paces the MCP status lookup before session.started (v23); tests give a fake one. */
     private readonly mcpClock: McpStatusClock = realClock,
     private readonly stateDir?: string,
+    /** Where the latest version is published; tests give their own. */
+    private readonly releases?: string,
   ) {}
 
   /** Cancelled (deadline, lost connection, shutdown) is agent_timeout, as for Codex: not the SDK's own error. */
@@ -87,6 +99,28 @@ export class SdkDriver implements AgentDriver {
     return this.inspectWith(signal, options).catch((error: unknown) => {
       if (signal.aborted && !(error instanceof CommandError))
         throw new CommandError('agent_timeout', 'Claude inspection cancelled');
+      throw error;
+    });
+  }
+
+  async version(signal: AbortSignal): Promise<AgentVersionReport> {
+    return this.maintain((line) => agentVersion(line, signal));
+  }
+
+  async update(signal: AbortSignal): Promise<AgentUpdateReport> {
+    return this.maintain((line) => updateAgent(line, signal));
+  }
+
+  /** Every process of it is a Claude process: refused while paused, ended by a halt, behind the proxy. */
+  private async maintain<T>(run: (line: CommandLine) => Promise<T>): Promise<T> {
+    this.guard.assertAllowed();
+    const env = claudeEnvironment(this.proxy, withoutClaudeAuth(agentEnvironment()));
+    const start: CommandLine['start'] = (command, args, options) =>
+      spawnClaude(command, args, options, this.guard, this.record);
+    const latest = claudeReleases(env, this.releases);
+    return run({ agent: this.agent, path: this.claudePath(), start, env, latest }).catch((error: unknown) => {
+      // A halt meanwhile ended the process: say that, not how the process ended.
+      this.guard.assertAllowed();
       throw error;
     });
   }

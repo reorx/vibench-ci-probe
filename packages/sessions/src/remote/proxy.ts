@@ -37,6 +37,7 @@ import {
   readInputText,
   readItem,
   readSession,
+  saidQuery,
   toState,
 } from '../reads.ts';
 import type { RunnerResult } from '../runner.ts';
@@ -1670,6 +1671,7 @@ export function createSessionsProxy(host: SessionsProxyHost): SessionsProxy {
         .get()?.count ?? 0,
     items: (sessionId, page = {}, tx = db) => listItems(tx, R, sessionId, page),
     item: (sessionId, itemId, options = {}, tx = db) => readItem(tx, R, sessionId, itemId, options.detail ?? true),
+    said: (sessionIds, words, tx = db) => saidQuery(tx, R, sessionIds, words).all(),
     owns: (sessionId) => replicaRow(db, sessionId) !== undefined,
     describe(sessionId) {
       const row = replicaRow(db, sessionId);

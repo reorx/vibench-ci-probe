@@ -5,6 +5,7 @@
   "type": "module",
   "exports": {
     "./version": "./src/version.ts",
+    "./web-bind": "./src/web-bind.ts",
     "./usage": "./src/usage.ts",
     "./relay": "./src/relay.ts",
     "./tunnel": "./src/tunnel.ts",

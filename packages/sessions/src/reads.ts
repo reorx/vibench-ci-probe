@@ -233,6 +233,36 @@ export function listItems(tx: Tx, t: ReadTables, sessionId: string, page: ItemsQ
   };
 }
 
+/** A passage an Agent wrote in its session (an assistant_text item). */
+export interface SaidText {
+  sessionId: string;
+  /** The item's id. */
+  id: number;
+  turn: number | null;
+  at: string;
+  text: string;
+}
+
+/**
+ * The passages of these sessions that have every one of the words, in no order. As literal text, ASCII letters in
+ * either case. The replica has an index of nothing but these texts (as_replica_items_said), beside hundreds of MB
+ * of tool output. SQLite uses it only while the expression is written as the index has it, and nothing is ordered
+ * by the primary key, which it then reads by instead (test/said.test.ts).
+ */
+export function saidQuery(tx: Tx, t: ReadTables, sessionIds: readonly string[], words: readonly string[]) {
+  const text = sql<string>`json_extract(${t.items.data}, '$.text')`;
+  return tx
+    .select({ sessionId: t.items.sessionId, id: t.items.id, turn: t.items.turn, at: t.items.createdAt, text })
+    .from(t.items)
+    .where(
+      and(
+        inArray(t.items.sessionId, [...sessionIds]),
+        sql`${t.items.kind} = 'assistant_text'`,
+        ...words.map((word) => sql`instr(lower(${text}), lower(${word})) > 0`),
+      ),
+    );
+}
+
 /** The server's TURN_ENDING_KINDS and NOT_CONTENT_KINDS (service.ts): the web counts turns by them. */
 const TURN_ENDING_KINDS = ['turn_end', 'session_ended', 'session_interrupted'];
 const NOT_CONTENT_KINDS = ['session_started', 'interrupt', 'background_stopped', 'context_cleared', 'compaction'];

@@ -96,6 +96,12 @@ describe.concurrent('vibench status', () => {
 
       // A device that is not ready, with the reasons as the Server sends them (DeviceReadiness).
       if ('error' in status.server) throw new Error(status.server.error);
+      expect(text).toContain('局域网入口：没有开（vibench config set server.web_bind <IP>）');
+      const lan = { host: '10.0.0.3', port: 4638, listening: true, error: null };
+      status.server.listeners.lan = lan;
+      expect(renderStatus(status)).toContain('局域网入口：监听 http://10.0.0.3:4638');
+      status.server.listeners.lan = { ...lan, listening: false, error: 'EADDRNOTAVAIL' };
+      expect(renderStatus(status)).toContain('局域网入口：没有监听上 10.0.0.3:4638（EADDRNOTAVAIL）');
       expect(status.permissionHolder).toBeNull();
       const holder = { name: 'Test Terminal', path: '/Terminal.app', bundleId: null };
       const local = {

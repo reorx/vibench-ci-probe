@@ -139,6 +139,16 @@ describe('workerGroups：按球在谁手里分组', () => {
   it('还没有 state 的算空闲', () => {
     expect(workerGroups([worker('a', null)]).map((group) => group.key)).toEqual(['idle']);
   });
+
+  it('已归档按归档时间由近到远，不按名字', () => {
+    const archived = (name: string, at: string) => worker(name, null, { status: 'archived', archivedAt: at });
+    const groups = workerGroups([archived('alpha', ago(90)), archived('beta', ago(5)), archived('gamma', ago(30))]);
+    expect(groups.find((group) => group.key === 'archived')!.workers.map((w) => w.name)).toEqual([
+      'beta',
+      'gamma',
+      'alpha',
+    ]);
+  });
 });
 
 describe('decisionMark：Decision 理由前面的标记', () => {

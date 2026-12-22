@@ -1,10 +1,11 @@
 import { ROUTER_AGENTS } from './preference/router-agents.ts';
 import type { Preference } from './preference/schema.ts';
-import { applyPreference, changePreference, type Inspection } from './preference/runtime.ts';
+import { applyPreference, changePreference, followCatalog, type Inspection } from './preference/runtime.ts';
 import { effectiveFeatures } from './features.ts';
 import { QUESTIONS_CANCELLED_REASON, WORKER_HANDBACK } from '@vibench/prompts';
 import { cancelWorkerQuestions, openWorkerQuestionIds, saveGroupAnswer } from './components/questions.ts';
-import { addressee } from './control/address.ts';
+import { addressee, mentionedName } from './control/address.ts';
+import { messageLinks, type MessageRef } from './components/message-refs.ts';
 import { setTakeover } from './store.ts';
 import { type Ctx, coordinatorRow, routerContextLimit } from './context.ts';
 import { personRetries, processingBatch } from './control/delivery.ts';
@@ -237,6 +238,9 @@ export function reopen(ctx: Ctx, id: string, scope?: CoordinatorTransaction) {
     updateCoordinator(tx, id, { status: 'open', endedAt: null, reopenedAt: at });
     clearQuiet(tx, id);
     const seq = lifecycleEntry(ctx, tx, id, { event: 'coordinator_reopened' }, at);
+    // The device's models may have changed while it was ended. Before the retry, which can open a session.
+    const catalog = ctx.host.agentCatalog?.(row.deviceId, row.createdBy, row.defaults.router.provider);
+    if (catalog) followCatalog(ctx, tx, id, catalog);
     // A person's action: the batch it ended in counts its automatic retries from zero again.
     if (row.routerState === 'stopped' && row.routerReason?.code === 'end')
       personRetries(ctx, tx, { ...row, status: 'open' });
@@ -293,6 +297,7 @@ export interface NewAttachment {
 }
 
 export interface SayOptions extends Partial<CoordinatorTransaction> {
+  refs?: MessageRef[];
   /** The Worker the words are for, by name; the start of the words is not read then. */
   to?: string;
   /** session: said in that Worker's own session (only with to). */
@@ -312,6 +317,19 @@ export interface SayOptions extends Partial<CoordinatorTransaction> {
  */
 export function say(ctx: Ctx, coordinatorId: string, text: string, options: SayOptions = {}): number {
   const attachments = options.attachments ?? [];
+  const refs = options.refs ?? [];
+  if (refs.length) {
+    const name = options.to ?? mentionedName(text);
+    if (name !== null || options.via !== undefined)
+      throw new CoordinatorsError(
+        'invalid_message',
+        refs.some((ref) => 'quote' in ref)
+          ? '批注只发给 Coordinator。要直接对 Worker 说，请另发一条消息。'
+          : `回复只发给 Coordinator。要直接对 ${name || 'Worker'} 说，先取消回复。`,
+      );
+    if (!text.trim() && !attachments.length && !refs.some((ref) => 'quote' in ref))
+      throw new CoordinatorsError('invalid_message', '回复不能为空');
+  }
   if (options.to === undefined && (options.via !== undefined || options.reactivate !== undefined))
     throw new CoordinatorsError('invalid_message', 'via and reactivate are for words to a Worker named by to');
   if ((options.via === 'session') !== (typeof options.takenOver === 'boolean'))
@@ -328,9 +346,10 @@ export function say(ctx: Ctx, coordinatorId: string, text: string, options: SayO
       from: 'user',
       to: 'router',
       expects: 'reply',
-      links: [],
+      links: messageLinks(tx, coordinatorId, refs),
       content: {
         text,
+        ...(refs.length ? { refs } : {}),
         ...(/^\/overview(?:\s|$)/.test(text) ? { overview: true } : {}),
         ...(/^\/recap(?:\s|$)/.test(text) ? { recap: true } : {}),
         ...(attachments.length ? { attachments: attachments.map((a) => a.fileId) } : {}),

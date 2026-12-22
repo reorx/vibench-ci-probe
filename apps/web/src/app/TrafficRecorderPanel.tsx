@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Button } from '@/components/ui/button';
+import { copyText } from '@/lib/copy-text.ts';
 import { recordExport } from '@/lib/traffic-recorder.ts';
 import { WEB_BUILD } from '@/lib/web-build.ts';
 import { recorder } from './runtime.ts';
@@ -34,11 +35,11 @@ function RecorderCorner() {
       null,
       2,
     );
-    const copied = await navigator.clipboard?.writeText(json).then(
+    const copied = await copyText(json).then(
       () => true,
       () => false,
     );
-    setExported({ json, copied: copied ?? false });
+    setExported({ json, copied });
   };
 
   return (

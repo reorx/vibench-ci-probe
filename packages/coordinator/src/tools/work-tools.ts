@@ -2,7 +2,13 @@ import { isBlank, notifyRouterText, openRoleHelp } from '@vibench/prompts';
 import { featureOn } from '../features.ts';
 import { appendEntry } from '../control/thread.ts';
 import { ENTRY_ID, entrySeq, isEntryId } from '../entry-id.ts';
-import { askQuestions, cancelQuestion, openWorkerQuestionIds } from '../components/questions.ts';
+import {
+  askQuestions,
+  proposeQuestions,
+  releaseQuestions,
+  cancelQuestion,
+  openWorkerQuestionIds,
+} from '../components/questions.ts';
 import { hasWaitingInputs } from '../entries.ts';
 import { recordWorkerInput } from '../store.ts';
 import { peerText, workerPeerMessage } from '@vibench/prompts';
@@ -10,6 +16,9 @@ import { currentSession, sendToWorker, workerRow } from '../workers/sessions.ts'
 import { refuse } from '../refusal.ts';
 import { z } from 'zod';
 import {
+  QUESTION_LIMIT,
+  proposedReceipt,
+  devicePathReminder,
   openQuestionReminder,
   workToolsText,
   workParam,
@@ -24,7 +33,9 @@ import { addWorkerNote, createTask, dropTask, setTaskStatus } from '../component
 import { openFlag, updateFlag } from '../components/flags.ts';
 import { openWorker, messageWorker, archiveWorker, interruptWorker } from '../workers/registry.ts';
 import { workerComposer } from '../composer/first-input.ts';
-import type { Ctx } from '../context.ts';
+import { type Ctx, coordinatorRow } from '../context.ts';
+import type { Tx } from '../host.ts';
+import { mentionsDevicePath } from '../files/mentions.ts';
 import { missingIds } from '../components/decisions.ts';
 import { reject, type ToolDef } from './table.ts';
 const task = z.string().regex(/^T[1-9]\d*$/);
@@ -156,30 +167,79 @@ export function workerNoteTool(ctx: Ctx): ToolDef {
     silentWorkerWrite: true,
   };
 }
-export function workTools(ctx: Ctx): ToolDef[] {
-  const string = z.string(),
-    opt = string.optional();
-  const question = z.object({
-    question: string.describe(workParam.question!),
-    impact: string.describe(workParam.impact!),
-    options: z.array(z.object({ name: string, description: opt })).describe(workParam.options!),
-    recommend: string.describe(workParam.recommend!),
+const string = z.string(),
+  opt = string.optional();
+const question = z.object({
+  question: string.describe(workParam.question!),
+  impact: string.describe(workParam.impact!),
+  options: z.array(z.object({ name: string, description: opt })).describe(workParam.options!),
+  recommend: string.describe(workParam.recommend!),
+});
+const group = z.array(question).min(1).max(QUESTION_LIMIT);
+const questionId = z.string().regex(/^Q[1-9]\d*$/);
+
+/** The reminder for the Questions just recorded that name a path on the device; '' for none. */
+function pathReminder(
+  ctx: Ctx,
+  tx: Tx,
+  id: string,
+  inputs: z.infer<typeof group>,
+  refs: string[],
+  by: 'router' | 'worker',
+  workerCwd?: string,
+): string {
+  const { cwd, deviceId } = coordinatorRow(tx, id)!;
+  const directories = [cwd, workerCwd, ctx.host.deviceHome?.(deviceId)].filter((d) => d !== undefined);
+  const found = refs.filter((_, i) => {
+    const { question, impact, options } = inputs[i]!;
+    const texts = [question, impact, ...options.flatMap((o) => [o.name, o.description ?? ''])];
+    return texts.some((text) => mentionsDevicePath(text, directories));
   });
+  return found.length ? devicePathReminder(found, by) : '';
+}
+
+export function proposeQuestionsTool(ctx: Ctx): ToolDef {
+  return tool('propose_questions', { questions: group }, (tx, { caller, seq, worker }, a) => {
+    if (worker!.takenOverAt) refuse({ kind: 'worker_taken_over', proposing: true });
+    const refs = proposeQuestions(tx, caller.coordinatorId, a.questions, worker!.name, seq, ctx.now());
+    const reminder = pathReminder(ctx, tx, caller.coordinatorId, a.questions, refs, 'worker', worker!.cwd);
+    return { text: proposedReceipt(refs) + (reminder && ' ' + reminder), links: refs };
+  });
+}
+
+export function workTools(ctx: Ctx): ToolDef[] {
   const taskWrite = (def: ToolDef): ToolDef => ({ ...def, taskWrite: true });
   return [
-    tool('ask_user', { questions: z.array(question).min(1).max(4), for_worker: opt }, (tx, { caller, seq }, a) => {
-      const id = caller.coordinatorId;
-      if (a.for_worker !== undefined) {
-        const worker = workerRow(tx, id, a.for_worker);
-        if (!worker) refuse({ kind: 'unknown_worker' });
-        if (worker.status !== 'active') refuse({ kind: 'archived_worker' });
-      }
-      const refs = askQuestions(tx, id, a.questions, a.for_worker ?? null, seq, ctx.now(), (db, sid, item) =>
-        ctx.router.inputDelivered(db, sid, item),
-      );
-      return { text: refs.join(', '), links: refs };
-    }),
-    tool('cancel_question', { id: z.string().regex(/^Q[1-9]\d*$/), reason: string }, (tx, { caller }, a) => {
+    tool(
+      'ask_user',
+      {
+        questions: group.optional(),
+        release: z.array(questionId).min(1).max(QUESTION_LIMIT).optional(),
+        for_worker: opt,
+      },
+      (tx, { caller, seq }, a) => {
+        const id = caller.coordinatorId;
+        if (a.release) {
+          if (a.questions || a.for_worker !== undefined) refuse({ kind: 'question_mode' });
+          const refs = releaseQuestions(tx, id, a.release.map(num), seq, ctx.now(), (db, sid, item) =>
+            ctx.router.inputDelivered(db, sid, item),
+          );
+          return { text: refs.join(', '), links: refs };
+        }
+        if (!a.questions) refuse({ kind: 'question_mode' });
+        const worker = a.for_worker === undefined ? undefined : workerRow(tx, id, a.for_worker);
+        if (a.for_worker !== undefined) {
+          if (!worker) refuse({ kind: 'unknown_worker' });
+          if (worker.status !== 'active') refuse({ kind: 'archived_worker' });
+        }
+        const refs = askQuestions(tx, id, a.questions, a.for_worker ?? null, seq, ctx.now(), (db, sid, item) =>
+          ctx.router.inputDelivered(db, sid, item),
+        );
+        const reminder = pathReminder(ctx, tx, id, a.questions, refs, 'router', worker?.cwd);
+        return { text: refs.join(', ') + (reminder && '. ' + reminder), links: refs };
+      },
+    ),
+    tool('cancel_question', { id: questionId, reason: string }, (tx, { caller }, a) => {
       cancelQuestion(tx, caller.coordinatorId, num(a.id), a.reason, ctx.now());
       return { text: a.id, links: [a.id] };
     }),

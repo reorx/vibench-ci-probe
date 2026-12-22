@@ -7,6 +7,7 @@ import type {
   CoordinatorOverviewRead,
   CoordinatorTaskDetail,
   CoordinatorQuestionGroupAnswerResponse,
+  CoordinatorSearchResponse,
   CoordinatorWorkerItemsResponseVNext,
   ItemPage,
   ItemWithDetail,
@@ -131,6 +132,7 @@ it('serves one Question group in attention and one atomic answer in the Thread',
     ...input,
     n: 1,
     askedEntry: 2,
+    proposedEntry: null,
     links: [],
     sources: [],
     materials: [],
@@ -319,6 +321,7 @@ it('projects all Task notes in write order with the original authors', async () 
     'createdBy',
     'createdEntry',
     'approvalEntry',
+    'approval',
     'droppedReason',
     'createdAt',
     'updatedAt',
@@ -728,4 +731,187 @@ it('switches to Sonnet high and rejects invalid or closed targets', async () => 
   expect(await change({ model })).toMatchObject({ status: 200, body: { switched: 'none' } });
   await server.api.post(root + '/' + id + '/end');
   expect((await change({ model })).status).toBe(409);
+});
+
+it('searches the whole Thread of one Coordinator, ended or not', async () => {
+  const { server, dispatcher, project, host, coordinators, user } = await coordinatorProject();
+  const issue = await createIssue(server, project.id);
+  const { coordinator, firstSeq } = await host.startDeck(
+    { projectId: project.id, text: 'Find the Plan', issueIds: [issue.id] },
+    user,
+  );
+  const id = coordinator.summary.id;
+  const path = `${root}/${id}/search`;
+  const sessionId = (await dispatcher.waitForCommand('session.start')).payload.sessionId;
+  await started(dispatcher, sessionId);
+  await dispatcher.waitForCommand('session.send');
+  const caller = { coordinatorId: id, sessionId };
+  const options = [{ name: 'the short plan' }, { name: 'none' }];
+  const question = { question: 'Which plan?', impact: 'Work waits.', options, recommend: 'none' };
+  expect(coordinators.callTool(caller, 'ask_user', { questions: [question] }).ok).toBe(true);
+  const status = { title: 'Search', goal: 'plan', summary: 'plan', next: 'plan' };
+  expect(coordinators.callTool(caller, 'write_status', status).ok).toBe(true);
+  const { askedEntry } = coordinators.questions(id)[0]!;
+  const answered = await server.api.post(`${root}/${id}/question-groups/${askedEntry}/answer`, {
+    answers: [{ n: 1, option: 'the short plan' }],
+  });
+  expect(answered.status).toBe(200);
+  const later = coordinators.say(id, 'the secret plan');
+  expect((await server.api.post(`${root}/${id}/messages/${later}/cancel`, {})).status).toBe(200);
+  const search = async (input: Record<string, unknown>) => {
+    const response = await server.api.post<CoordinatorSearchResponse>(path, { query: '', scope: 'all', ...input });
+    expect(response.status).toBe(200);
+    return response.body;
+  };
+  const answer = {
+    key: `E:${askedEntry + 2}`,
+    seq: askedEntry + 2,
+    at: expect.any(String),
+    kind: 'user.answer',
+    from: 'user',
+    to: 'router',
+    text: 'Q1 the short plan',
+    cutStart: false,
+    cutEnd: false,
+    hits: [[13, 17]],
+    hitCount: 1,
+    files: 0,
+    links: ['Q1'],
+  };
+  const words = { key: `E:${firstSeq}`, seq: firstSeq, kind: 'user.message', text: 'Find the Plan', hits: [[9, 13]] };
+  const mine = await search({ query: 'PLAN', scope: 'mine' });
+  expect(mine).toEqual({
+    hits: [answer, expect.objectContaining(words)],
+    totals: { mine: 2, received: 0, all: 4 },
+    before: null,
+  });
+  const all = await search({ query: 'plan', limit: 2 });
+  expect(all).toMatchObject({
+    hits: [answer, { tool: 'write_status', hitCount: 3 }],
+    // The entry it ended at, and the last one the search found.
+    before: `E:${askedEntry + 1}@${answer.seq}`,
+  });
+  expect(await search({ query: 'plan', limit: 2, before: all.before })).toMatchObject({
+    hits: [{ kind: 'router.call', from: 'router', tool: 'ask_user', links: ['Q1'], hitCount: 2 }, words],
+    totals: all.totals,
+    before: null,
+  });
+  // The words the Server put before the user's are not the user's; the cancelled ones were never said.
+  for (const query of [`#${issue.number}`, 'secret']) expect((await search({ query })).hits).toEqual([]);
+
+  await server.api.post(`${root}/${id}/end`, {});
+  expect(await search({ query: 'plan', scope: 'mine' })).toEqual(mine);
+
+  for (const input of [
+    { query: 'plan', scope: 'yours' },
+    { query: 'plan', scope: 'all', limit: 101 },
+    { query: 'plan', scope: 'all', before: '7' },
+    { query: 'x'.repeat(257), scope: 'all' },
+    { scope: 'all' },
+  ])
+    expect(await server.api.post(path, input), JSON.stringify(input)).toMatchObject(denied('invalid_request', 400));
+  expect(await server.api.post(`${root}/crd_missing/search`, { query: '', scope: 'all' })).toMatchObject(
+    denied('not_found', 404),
+  );
+});
+
+it('says where a found entry was said and how many files came with it', async () => {
+  const { server, project, host, user } = await coordinatorProject();
+  const id = await host.create(project.id, user);
+  const insert = server.runtime.db.$client.prepare(
+    `INSERT INTO crd_entries (coordinator_id,seq,at,kind,"from","to",expects,links,content) VALUES (?,?,'then',?,?,?,?,'[]',?)`,
+  );
+  for (const [n, [kind, from, to, expects, content]] of (
+    [
+      ['user.message', 'user', 'router', 'reply', { text: '', attachments: ['cfl_1', 'cfl_2'] }],
+      ['user.message', 'user', 'build', 'info', { text: 'in passing', via: 'session' }],
+      ['worker.turn_end', 'build', 'router', null, { reply: 'to you alone' }],
+      ['worker.turn_end', 'build', 'router', 'act', { reply: 'done' }],
+    ] as const
+  ).entries())
+    insert.run(id, n + 1, kind, from, to, expects, JSON.stringify(content));
+  const { hits } = (
+    await server.api.post<CoordinatorSearchResponse>(`${root}/${id}/search`, { query: '', scope: 'all' })
+  ).body;
+  expect(hits.map(({ seq, files, viaSession }) => ({ seq, files, viaSession }))).toEqual([
+    { seq: 4, files: 0, viaSession: undefined },
+    { seq: 3, files: 0, viaSession: true },
+    { seq: 2, files: 0, viaSession: true },
+    { seq: 1, files: 2, viaSession: undefined },
+  ]);
+});
+
+it('finds what a Worker wrote in its session on the way to a reply, at that reply', async () => {
+  const { server, project, host, user } = await coordinatorProject();
+  const id = await host.create(project.id, user);
+  const db = server.runtime.db.$client;
+  const entry = db.prepare(
+    `INSERT INTO crd_entries (coordinator_id,seq,at,kind,"from","to",expects,links,content,session_id,turn) VALUES (?,?,?,'worker.turn_end','build','router',?,'["T1"]',?,'as_1',?)`,
+  );
+  const at = (second: number) => `2026-12-22T00:00:0${second}.000Z`;
+  entry.run(id, 1, at(3), 'act', JSON.stringify({ reply: 'Moved the lock.' }), 1);
+  entry.run(id, 2, at(5), null, JSON.stringify({ reply: 'Yes.' }), 2);
+  entry.run(id, 3, at(8), 'act', JSON.stringify({ reply: 'No lock is left.' }), 4);
+  db.prepare(
+    `INSERT INTO crd_worker_sessions (coordinator_id,name,n,session_id,started_at) VALUES (?,'build',2,'as_1','then')`,
+  ).run(id);
+  const wrote = db.prepare(
+    `INSERT INTO as_replica_items (id,session_id,kind,turn,data,created_at,updated_at) VALUES (?,'as_1',?,?,?,?,'')`,
+  );
+  for (const [item, kind, turn, data] of [
+    [1, 'assistant_text', 1, { text: 'First the lock file.' }],
+    [2, 'tool_call', 1, { name: 'Bash', input: { command: 'rm lock pick' } }],
+    [3, 'assistant_text', 1, { text: 'Moved the lock.' }],
+    [4, 'assistant_text', 2, { text: 'You ask about the lock.' }],
+    [6, 'assistant_text', 3, { text: 'Now the next lock.' }],
+    [9, 'assistant_text', 5, { text: 'A lock again.' }],
+  ] as const)
+    wrote.run(item, kind, turn, JSON.stringify(data), at(item));
+  const search = async (input: Record<string, unknown>) => {
+    const response = await server.api.post<CoordinatorSearchResponse>(`${root}/${id}/search`, {
+      query: 'lock',
+      scope: 'all',
+      ...input,
+    });
+    expect(response.status).toBe(200);
+    return response.body;
+  };
+  const passage = (item: number, turn: number, seq: number | null, text: string) => ({
+    key: `S:as_1:${item}`,
+    seq,
+    at: at(item),
+    kind: 'session.text',
+    from: 'build',
+    to: null,
+    text,
+    cutStart: false,
+    cutEnd: false,
+    hits: [[text.indexOf('lock'), text.indexOf('lock') + 4]],
+    hitCount: 1,
+    files: 0,
+    links: [],
+    session: { worker: 'build', n: 2, item, turn },
+  });
+  // Turn 3 was cut off and turn 5 goes on: no reply, so each by its own time.
+  const found = [
+    passage(9, 5, null, 'A lock again.'),
+    expect.objectContaining({ key: 'E:3', kind: 'worker.turn_end' }),
+    passage(6, 3, null, 'Now the next lock.'),
+    { ...passage(4, 2, 2, 'You ask about the lock.'), viaSession: true },
+    expect.objectContaining({ key: 'E:1', kind: 'worker.turn_end' }),
+    passage(1, 1, 1, 'First the lock file.'),
+  ];
+  const totals = { mine: 0, received: 2, all: 6 };
+  expect(await search({})).toEqual({ hits: found, totals, before: null });
+  expect(await search({ scope: 'received' })).toEqual({ hits: [found[1], found[4]], totals, before: null });
+  const pages: unknown[] = [];
+  for (let before: string | undefined; ; ) {
+    const page = await search({ limit: 1, before });
+    pages.push(...page.hits);
+    if (page.before === null) break;
+    before = page.before;
+  }
+  expect(pages).toEqual(found);
+  expect((await search({ query: 'pick' })).totals.all).toBe(0);
+  expect((await search({ query: '' })).hits.map((hit) => hit.key)).toEqual(['E:3', 'E:2', 'E:1']);
 });

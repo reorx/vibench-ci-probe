@@ -90,6 +90,7 @@ export interface StackState {
   root: string;
   controlUrl?: string;
   webUrl?: string;
+  lanUrl?: string;
   serverUrl?: string;
   username?: string;
   password?: string;
@@ -181,6 +182,7 @@ export class Stack {
   private tunnel?: TcpProxy;
   private vite?: Child;
   private webUrl?: string;
+  private lanUrl?: string;
   private readonly hosted: boolean;
   private relay?: Child;
   private relayPort = 0;
@@ -306,6 +308,27 @@ exec agy "$@"
     };
   }
 
+  /** Serve a fresh local build through the installed browser handlers, beside Vite. */
+  private async lanEnv(): Promise<Record<string, string>> {
+    const bind = process.env.VIBENCH_WEB_BIND;
+    if (!bind) return {};
+    const dir = join(this.run.root, 'web-lan');
+    const build = spawnSync(process.execPath, [VITE, 'build', '--outDir', dir], {
+      cwd: WEB_DIR,
+      env: childEnv({}),
+      encoding: 'utf8',
+    });
+    if (build.status !== 0) throw new Error(`LAN Web build failed:\n${build.stdout}\n${build.stderr}`);
+    const port = await freePort();
+    this.lanUrl = `http://${bind}:${port}`;
+    return {
+      VIBENCH_WEB_BIND: bind,
+      VIBENCH_WEB_PORT: String(port),
+      VIBENCH_WEB_DIST: dir,
+      VIBENCH_COOKIE_SECURE: 'true',
+    };
+  }
+
   private async startAll(username: string): Promise<void> {
     assertRunHome(this.run, runVibenchHome(this.run));
     mkdirSync(join(this.run.root, 'repos'), { recursive: true });
@@ -315,7 +338,10 @@ exec agy "$@"
     this.log('building the command line');
     this.cli = buildCli(this.run);
     const sitePort = this.hosted ? await this.startRelayProxy() : 0;
-    this.server = await startServer(this.run, username, this.cli, this.serverEnv(sitePort));
+    this.server = await startServer(this.run, username, this.cli, {
+      ...this.serverEnv(sitePort),
+      ...(await this.lanEnv()),
+    });
     this.api = new Api(this.server.url, this.run.root);
     await this.api.login(username, this.server.password);
     if (this.hosted) await this.startHosted(sitePort);
@@ -389,6 +415,7 @@ exec agy "$@"
       root: this.run.root,
       controlUrl: control ? `http://127.0.0.1:${control.port}` : undefined,
       webUrl: this.webUrl,
+      lanUrl: this.lanUrl,
       serverUrl: this.server?.url,
       username: this.server?.username,
       password: this.server?.password,

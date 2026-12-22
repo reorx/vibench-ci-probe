@@ -243,7 +243,7 @@ test('below macOS 15: refused before any download, an installation already there
   write(mac.root, 'config.toml', 'version = 1\n');
   const tree = () => readdirSync(mac.root, { recursive: true }).sort();
   const before = tree();
-  for (const macos of ['14.7.1', '14.0', '14', '9.0'])
+  for (const macos of ['14.8.3', '14.0', '14', '13.7.1', '9.0'])
     for (const r of await mac.run(macos)) {
       assert.equal(r.status, 1, `${macos} ${r.args}`);
       assert.equal(r.stderr, `vibench 安装：Vibench 需要 macOS 15 或更新版本，这台是 macOS ${macos}\n`);
@@ -256,7 +256,7 @@ test('below macOS 15: refused before any download, an installation already there
 
 test('macOS 15 and later go on to the download', async (t) => {
   const mac = macWithoutNetwork(t);
-  for (const macos of ['15.0', '15', '15.8.3', '26.0', '27.3.2', '100.1'])
+  for (const macos of ['15.0', '15', '15.8.3', '26.0', '26.6.1', '27.3.2', '100.1'])
     for (const r of await mac.run(macos)) {
       assert.equal(r.asked, true, `${macos} ${r.args}: ${r.stderr}`);
       assert.doesNotMatch(r.stderr, /macOS/);
@@ -268,8 +268,11 @@ test('a macOS version that cannot be read is refused, saying so', async (t) => {
   for (const macos of ['fail', '', 'macOS 27', '.26', 'v27'])
     for (const r of await mac.run(macos)) {
       assert.equal(r.status, 1, `${macos} ${r.args}`);
-      const said = macos === 'fail' || macos === '' ? '（读不出版本）' : macos;
-      assert.equal(r.stderr, `vibench 安装：Vibench 需要 macOS 15 或更新版本，这台是 macOS ${said}\n`);
+      const said = macos === 'fail' ? '' : macos;
+      assert.equal(
+        r.stderr,
+        `vibench 安装：读不出这台 Mac 的系统版本（sw_vers -productVersion 输出「${said}」），Vibench 需要 macOS 15 或更新版本\n`,
+      );
       assert.equal(r.asked, false, `${macos} ${r.args}`);
       assert.ok(!existsSync(mac.root));
     }

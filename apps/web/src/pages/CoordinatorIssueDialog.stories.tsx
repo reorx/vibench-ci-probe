@@ -6,6 +6,7 @@ import { paths } from '@/app/paths.ts';
 import { itemsOf } from '@/storybook/coordinator/build.ts';
 import { holdFile } from '@/storybook/fake-server/files.ts';
 import { session } from '@/storybook/fixtures.ts';
+import { readsAndEditsMarkdown } from '@/storybook/issue-markdown.ts';
 import { storyRouter } from '@/storybook/route.ts';
 import { ISSUES_ID, issuesWorld } from '@/storybook/scenes/coordinator-issues.ts';
 import { CoordinatorsPage } from './CoordinatorsPage.tsx';
@@ -148,6 +149,12 @@ export const Desktop: Story = {
     await waitFor(() => expect(location().search).toBe('?worker=guide'));
     expect(location().state?.layers).toBeUndefined();
   },
+};
+
+export const Markdown: Story = {
+  name: '弹窗里描述和评论按 Markdown 画，点描述改原文',
+  globals: { viewport: { value: 'wide', isRotated: false } },
+  play: async () => readsAndEditsMarkdown(await dialog()),
 };
 
 export const FromComment: Story = {

@@ -97,3 +97,13 @@ export function push(commit: string, parent: string) {
   if (fetchPublic() !== parent) throw new Error('公开 master 已变化，请先手工核对并重新准备');
   git('push', '--no-follow-tags', '--recurse-submodules=no', url, commit + ':refs/heads/master');
 }
+
+/**
+ * Puts a lightweight tag on a public commit. `replaces` is the commit the tag is on now: the push fails when it is on
+ * another one by then, and without `replaces` when there is such a tag at all.
+ */
+export function pushTag(tag: string, commit: string, replaces = '') {
+  const ref = 'refs/tags/' + tag;
+  const lease = '--force-with-lease=' + ref + ':' + replaces;
+  git('push', '--no-follow-tags', '--recurse-submodules=no', lease, url, commit + ':' + ref);
+}

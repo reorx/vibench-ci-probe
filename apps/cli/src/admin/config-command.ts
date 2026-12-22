@@ -5,6 +5,7 @@
 // dispatcher.toml offered here so the Claude proxy is set the same way. Changes take effect when the service
 // that reads them restarts; the command says which.
 import { existsSync, readFileSync } from 'node:fs';
+import { inTailnet } from '@vibench/connection/web-bind';
 import { isIP } from 'node:net';
 import { isAbsolute, resolve } from 'node:path';
 import {
@@ -43,13 +44,15 @@ export interface ConfigOptions {
   cwd: string;
 }
 
-/** Tailscale's addresses: 100.64.0.0/10 and fd7a:115c:a1e0::/48. */
-export function inTailnet(address: string): boolean {
-  if (isIP(address) === 4) {
-    const [a, b] = address.split('.').map(Number);
-    return a === 100 && b! >= 64 && b! <= 127;
-  }
-  return address.toLowerCase().startsWith('fd7a:115c:a1e0:');
+export { inTailnet };
+
+async function confirmWebBind(ctx: AdminContext, ip: string, yes: boolean): Promise<void> {
+  if (inTailnet(ip)) return;
+  ctx.io.err(
+    `网页入口在 ${ip} 上是明文 HTTP：登录密码和页面内容会以明文经过这个网络，拿到密码的人能在这台 Mac 上运行 Agent。只在你信任的网络上打开。\n`,
+  );
+  if (!(yes || (ctx.io.interactive && (await confirm(ctx.io, '仍然要这样设吗？')))))
+    throw new Error('没有确认，什么都没有改（确定的话加 --yes）');
 }
 
 function loopback(address: string): boolean {
@@ -126,6 +129,7 @@ async function set(ctx: AdminContext, key: string, value: string, options: Confi
         throw new Error('没有确认，什么都没有改（确定的话加 --yes）');
     }
     const next = setValue(config, key, value);
+    if (key === 'server.web_bind') await confirmWebBind(ctx, value, options.yes);
     writeConfig(ctx.paths.config, next);
     if (key === 'portless.name') await warnHeldName(ctx, next, value);
     if (key === 'devices.bind' && next.values['devices.public_url'] === undefined)

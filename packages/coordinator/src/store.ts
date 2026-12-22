@@ -30,6 +30,7 @@ import {
   crdRouterSessions,
   crdAttachments,
   crdArtifacts,
+  crdArtifactFiles,
   crdReplyFiles,
   type AttachmentRow,
   type ArtifactRow,
@@ -52,14 +53,14 @@ export function patchQuestion(tx: Tx, id: string, n: number, fields: Partial<Que
     .run();
 }
 export function recordQuestionNotice(tx: Tx, rows: QuestionRow[]) {
-  const { coordinatorId, n, question, forWorker, askedEntry, createdAt } = rows[0]!;
+  const { coordinatorId, n, question, forWorker, askedEntry, statusSince } = rows[0]!;
   recordNotice(tx, {
     coordinatorId,
     event: 'question',
     ref: 'Q' + n,
     occurrence: 1,
     payload: { question, forWorker, askedEntry, count: rows.length },
-    at: createdAt,
+    at: statusSince,
   });
 }
 
@@ -778,12 +779,30 @@ export function nextArtifact(tx: Tx, id: string): number {
 }
 
 export function markArtifactsCleared(tx: Tx, id: string, at: string) {
-  return tx
+  const members = tx
+    .select({ fileId: crdArtifactFiles.fileId })
+    .from(crdArtifactFiles)
+    .innerJoin(
+      crdArtifacts,
+      and(
+        eq(crdArtifacts.coordinatorId, crdArtifactFiles.coordinatorId),
+        eq(crdArtifacts.n, crdArtifactFiles.n),
+        eq(crdArtifacts.version, crdArtifactFiles.version),
+      ),
+    )
+    .where(and(eq(crdArtifacts.coordinatorId, id), isNull(crdArtifacts.clearedAt)))
+    .all();
+  const main = tx
     .update(crdArtifacts)
     .set({ clearedAt: at })
     .where(and(eq(crdArtifacts.coordinatorId, id), isNull(crdArtifacts.clearedAt)))
     .returning({ fileId: crdArtifacts.fileId })
     .all();
+  return main.concat(members);
+}
+
+export function insertArtifactFile(tx: Tx, row: typeof crdArtifactFiles.$inferInsert): void {
+  tx.insert(crdArtifactFiles).values(row).run();
 }
 
 export function insertArtifact(tx: Tx, row: ArtifactRow): void {

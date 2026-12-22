@@ -2,6 +2,7 @@ import { entryId } from './entry-id.ts';
 import {
   DIRECT_TALK_TEXT,
   boardGroups,
+  proposedHeading,
   composeBoardList,
   composeReminderList,
   composeRouterRecord,
@@ -14,7 +15,13 @@ import {
 } from '@vibench/prompts';
 import { questions, questionRow } from './components/questions.ts';
 import { REMINDER_ID, reminderRow } from './components/reminders.ts';
-import { artifactId, resolveArtifact, displayArtifact, recentArtifacts } from './components/artifacts.ts';
+import {
+  artifactId,
+  artifactMembers,
+  resolveArtifact,
+  displayArtifact,
+  recentArtifacts,
+} from './components/artifacts.ts';
 import { crdEntries, crdWorkerSessions } from './schema.ts';
 import { and, eq, gt, sql } from 'drizzle-orm';
 import { visibleToRouter } from './entries.ts';
@@ -69,6 +76,7 @@ export function listBoard(
         rows: rows.map((a) => ({
           id: artifactId(a.n, a.version),
           version: a.version ?? 1,
+          files: a.bundleSha256 ? artifactMembers(tx, id, a).map((file) => file.path) : [],
           title: firstSentence(a.title),
           worker: a.worker,
           createdAt: a.createdAt,
@@ -109,6 +117,14 @@ export function boardStatus(
     const view = listBoard(ctx, tx, c.id, what, false, true);
     sections.push({ name: what, text: view.text });
     links.push(...view.links);
+    if (what === 'questions') {
+      const rows = questions(tx, c.id).filter((q) => q.status === 'proposed');
+      if (rows.length) {
+        const proposed = composeBoardList({ kind: 'questions', rows });
+        sections.push({ name: proposedHeading, text: proposed.text });
+        links.push(...proposed.links);
+      }
+    }
   }
   if (!worker) {
     const reminders = composeReminderList(readReminders(tx, c.id));
@@ -185,6 +201,7 @@ export function boardRecord(
       mime: a.mime,
       size: a.size,
       submittedAt: a.createdAt,
+      ...(a.bundleSha256 && { files: artifactMembers(tx, id, a).map((file) => file.path) }),
       versions: versions.length,
       latest: artifactId(a.n, versions.at(-1)!.version),
     };

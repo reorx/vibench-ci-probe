@@ -1,6 +1,8 @@
 import type {
   AgentId,
   AgentInspection,
+  AgentUpdateReport,
+  AgentVersionReport,
   BuiltinTools,
   ClaudeAuth,
   ClaudeRuntime,
@@ -78,6 +80,10 @@ export interface AgentDriver {
   readonly mcpCallLimitMs?: number | ((options: OpenOptions) => number | undefined);
   extraOpenMs?(options: OpenOptions): number;
   inspect(signal: AbortSignal, options?: InspectOptions): Promise<AgentInspection>;
+  /** The installed version and the latest one published; installs nothing (maintenance.ts). */
+  version(signal: AbortSignal): Promise<AgentVersionReport>;
+  /** Runs the Agent's own `update`. Aborted: ends it and fails with what it printed until then. */
+  update(signal: AbortSignal): Promise<AgentUpdateReport>;
   /**
    * Throws capability_unavailable for options this Agent cannot honour. The SessionManager calls it before it
    * makes anything for the session (the ensureCwd directory); create and resume apply the same rule again.

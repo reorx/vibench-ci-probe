@@ -37,7 +37,7 @@ function buildApp(source: string, bundle: string): void {
     [
       '-arch',
       'arm64',
-      '-mmacosx-version-min=14',
+      '-mmacosx-version-min=15',
       '-Wall',
       '-Werror',
       '-Os',

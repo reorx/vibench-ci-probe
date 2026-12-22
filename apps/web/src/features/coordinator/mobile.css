@@ -98,13 +98,18 @@
     linear-gradient(var(--blue-line), var(--blue-line)) right center / calc(50% - 52px) 1px no-repeat;
 }
 .crd.mobile .mob-progress { padding: 6px 12px 9px 16px; max-height: 32%; overflow: auto; flex: none; border-bottom: 1px solid var(--line); }
-.crd.mobile .mob-line { display: flex; align-items: flex-start; gap: 4px; }
-.crd.mobile .mob-next { flex: 1; display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; min-width: 0; padding: 4px 0; }
+/* The arrow is level with the first row and takes room (42px) from that row only: the words below have the whole width. */
+.crd.mobile .mob-line { position: relative; }
+.crd.mobile .mob-line > .mob-icon { position: absolute; top: -5px; right: 0; }
+.crd.mobile .mob-next { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; padding: 4px 0; }
+.crd.mobile .mob-next > .mob-full { margin-right: 42px; }
+/* A name at the end of the second row is under the arrow's touch area: the name wins. */
+.crd.mobile .mob-next > .st-md :is(a, button) { position: relative; z-index: 1; }
 .crd.mobile .mob-next > :is(small, .mob-full) { font-size: 13px; color: var(--text-2); }
 .crd.mobile .mob-next > .st-md { flex: 1 0 100%; min-width: 0; }
 .crd.mobile [data-folded] .mob-next { flex-wrap: nowrap; gap: 8px; }
 .crd.mobile [data-folded] .mob-next > small { flex: none; }
-.crd.mobile [data-folded] .mob-next > .st-md { flex: 1 1 0; }
+.crd.mobile [data-folded] .mob-next > .st-md { flex: 1 1 0; margin-right: 42px; }
 .crd.mobile .mob-clamp { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
 .crd.mobile [data-folded] .mob-clamp { -webkit-line-clamp: 1; }
 .crd.mobile .mob-strip, .crd.mobile .mob-measure, .crd.mobile .mob-chip, .crd.mobile .mob-more {
@@ -135,9 +140,16 @@
 /* A long Flag scrolls above the composer without squeezing the input row. */
 .crd.mobile .mob-actions:has(.mob-flag) { overflow-y: auto; }
 .crd.mobile .dock-in:has(.mob-flag) .composer { flex-shrink: 0; }
-.crd.mobile .mob-flag { display: flow-root; overflow-wrap: anywhere; padding: 8px 64px 8px 12px; border-radius: 12px; background: var(--fill); font-size: 14px; color: var(--text-1); }
+.crd.mobile .mob-flag { overflow-wrap: anywhere; padding: 0 12px 8px; border-radius: 12px; background: var(--fill); font-size: 14px; color: var(--text-1); }
+/* The title row stays while the words scroll under it, so 「收起」 is always in reach and they keep the whole width. */
+.crd.mobile .mob-flag-head {
+  position: sticky; top: 0; z-index: 1; display: flex; align-items: flex-start;
+  margin: 0 -12px; padding: 8px 12px 0; border-radius: 12px 12px 0 0; background: var(--fill);
+}
+.crd.mobile .mob-flag-head strong { flex: 1; min-width: 0; }
+/* On the title's first line. The negative margins keep its 44px touch area from making the row taller. */
 .crd.mobile .mob-flag-collapse {
-  float: right; position: sticky; top: 4px; width: 52px; min-height: 44px; margin-right: -58px;
+  flex: none; width: 52px; min-height: 44px; margin: -8px -12px -16px 0; padding: 8px 12px 16px 0; text-align: right;
   color: var(--blue); font-weight: 600;
 }
 .crd.mobile .mob-flag-state { white-space: pre-wrap; }
@@ -240,6 +252,11 @@
 @media (max-height: 500px) {
   .crd.mobile .mob-strip, .crd.mobile .mob-next > :is(small, .mob-full) { display: none; }
   .crd.mobile .mob-progress { padding-block: 0; max-height: 44px; }
+  /* The words are the first row here. In full, only their first line gives way to the arrow. */
+  .crd.mobile .mob-line { min-height: 38px; }
+  .crd.mobile .mob-line > .mob-icon { top: 0; }
+  .crd.mobile .mob-next > .mob-clamp { flex: 1 1 0; margin-right: 42px; }
+  .crd.mobile .mob-next > .st-md:not(.mob-clamp)::before { content: ''; float: right; width: 42px; height: 1lh; }
   .crd.mobile .mob-clamp { -webkit-line-clamp: 1; }
   .crd.mobile .dock { max-height: 56%; }
   /* With files only: leaves their row its height above a tall draft. Without, the input is as tall as ever. */

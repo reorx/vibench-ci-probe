@@ -11,6 +11,7 @@ import {
   planAdditions,
   uploadFailure,
 } from '@/lib/attachments.ts';
+import { localId } from '@/lib/local-id.ts';
 
 // The attachments of the issue form (kb/plans/2026-11-04-issue-attachments.md「附件区域」): the
 // issue's own, and the files added here, each uploaded as soon as it is added. Nothing changes on
@@ -103,7 +104,7 @@ export function attachmentDraft(
         place,
       );
       const added = plan.accepted.map(({ file, name }) => ({
-        key: `local-${crypto.randomUUID()}`,
+        key: `local-${localId()}`,
         name,
         mime: file.type || 'application/octet-stream',
         size: file.size,

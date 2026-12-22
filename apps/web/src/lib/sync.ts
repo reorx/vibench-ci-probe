@@ -3,6 +3,9 @@ import { DeckSync } from './deck-sync.ts';
 import type { ApiClient, ItemsQuery } from './api/client.ts';
 import { type CoordinatorApi, CoordinatorSync } from './coordinator-sync.ts';
 import type {
+  AgentEntry,
+  AgentVersion,
+  AgentId,
   Appearance,
   AppearanceSettings,
   HostRelayStatus,
@@ -361,6 +364,29 @@ export class ServerSync {
   private refreshClaudeApiAvailability(): void {
     const filters = { queryKey: ['agents'] };
     void this.queryClient.cancelQueries(filters).then(() => this.queryClient.invalidateQueries(filters));
+  }
+
+  /**
+   * An agent checked again on the model page. A read on its way holds what was before the check. The pickers'
+   * directories of the device are read again; the other agents were not looked at.
+   */
+  async storeDeviceAgent(deviceId: string, agent: AgentId, entries: AgentEntry[]): Promise<void> {
+    const queryKey = queryKeys.deviceAgent(deviceId, agent);
+    await this.queryClient.cancelQueries({ queryKey, exact: true });
+    this.queryClient.setQueryData<AgentEntry[]>(queryKey, entries);
+    void this.queryClient.invalidateQueries({
+      queryKey: ['agents', deviceId],
+      predicate: (query) => query.queryKey.length < queryKey.length,
+    });
+  }
+
+  /** An agent's update has started, as the Server answered it. A read on its way does not know of it. */
+  async storeAgentVersion(deviceId: string, version: AgentVersion): Promise<void> {
+    const queryKey = queryKeys.agentVersions(deviceId);
+    await this.queryClient.cancelQueries({ queryKey, exact: true });
+    this.queryClient.setQueryData<AgentVersion[]>(queryKey, (versions) =>
+      versions?.map((held) => (held.agent === version.agent ? version : held)),
+    );
   }
 
   /** A preset was saved: every picker reads the list again. Done once the list is read. */

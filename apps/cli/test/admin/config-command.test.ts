@@ -35,6 +35,42 @@ test('Tailscale’s ranges', () => {
     expect(inTailnet(address)).toBe(false);
 });
 
+describe.concurrent('server.web_bind', () => {
+  const key = 'server.web_bind';
+  test('明文风险需要确认，拒绝时不写，--yes 跳过，unset 关闭', async () => {
+    const h = await host(['n', 'y']);
+    const set = ['set', key, '192.168.1.5'];
+    await expect(configCommand(h.ctx, set, OPTIONS)).rejects.toThrow('没有确认');
+    expect(h.io.stderr).toContain('网页入口在 192.168.1.5 上是明文 HTTP');
+    expect(value(h, key)).toBeUndefined();
+    await configCommand(h.ctx, set, OPTIONS);
+    expect(value(h, key)).toBe('192.168.1.5');
+    expect(h.io.stdout).toContain('vibench service restart server');
+    await configCommand(h.ctx, ['set', key, '10.2.3.4'], { ...OPTIONS, yes: true });
+    expect(value(h, key)).toBe('10.2.3.4');
+    await configCommand(h.ctx, ['unset', key], OPTIONS);
+    expect(value(h, key)).toBeUndefined();
+  });
+
+  test('tailnet IPv4 不问，其他网段不能靠 --allow-any 打开', async () => {
+    const h = await host([], false);
+    await configCommand(h.ctx, ['set', key, '100.64.0.7'], OPTIONS);
+    expect(h.io.stderr).toBe('');
+    for (const [ip, reason] of [
+      ['0.0.0.0', '通配'],
+      ['::', '通配'],
+      ['127.0.0.1', '回环'],
+      ['8.8.8.8', '公网'],
+      ['fd7a:115c:a1e0::1', 'IPv6'],
+      ['host.local', 'IPv4'],
+    ] as const)
+      await expect(configCommand(h.ctx, ['set', key, ip], { ...OPTIONS, yes: true, allowAny: true })).rejects.toThrow(
+        reason,
+      );
+    expect(value(h, key)).toBe('100.64.0.7');
+  });
+});
+
 describe.concurrent('devices.bind', () => {
   test('a tailnet address: set, and the next step said', async () => {
     const h = await host();

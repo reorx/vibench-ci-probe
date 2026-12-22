@@ -7,6 +7,7 @@ import { entryMemory } from '../src/app/entry-memory.ts';
 import { routes } from '../src/app/routes.tsx';
 import { ThemeProvider } from '../src/app/theme.tsx';
 import { VIEW_SETTINGS_KEY } from '../src/features/coordinator/ViewSettings.tsx';
+import { ANNOTATION_PANEL_KEY } from '../src/lib/coordinator-annotations.ts';
 import { COORDINATOR_LIST_KEY } from '../src/lib/coordinator-list.ts';
 import { NEXT_DISMISSED_KEY } from '../src/lib/next-dismissal.ts';
 import { DONE_CLOSED_KEY } from '../src/lib/setup-guide.ts';
@@ -18,6 +19,7 @@ import type { World } from '../src/storybook/fake-server.ts';
 import { world } from '../src/storybook/fixtures.ts';
 import { storyRouter } from '../src/storybook/route.ts';
 import {
+  annotationDrafts,
   answerDrafts,
   coordinatorDrafts,
   dock,
@@ -99,6 +101,8 @@ const preview: Preview = {
     dock.reset();
     coordinatorDrafts.clear();
     answerDrafts.clearAll();
+    annotationDrafts.clear();
+    window.localStorage.removeItem(ANNOTATION_PANEL_KEY);
     permissionAsks.clear();
     panelClock.clear();
     userClock.reset();

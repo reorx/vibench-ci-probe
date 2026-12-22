@@ -3,8 +3,10 @@ import { fc, runs } from './support/property.ts';
 import { describe, expect, it } from '@vibench/test-kit';
 import { claude } from '@vibench/sessions/testing';
 import { FakeDeviceFiles, FakeFiles } from './support/files.ts';
-import { dies, directWorld, NAME } from './support/direct.ts';
-import { expectNoLeak, routerSees } from './support/leak.ts';
+import { type DirectOptions, dies, directWorld, NAME } from './support/direct.ts';
+import { z } from 'zod';
+import type { ToolDef } from '../src/index.ts';
+import { expectNoLeak, neighbour, routerSees } from './support/leak.ts';
 
 // Private words said during takeover are absent from the Router and Worker tools
 // (kb/plans/coordinator/coordinator-interactions.md「对 Router 隐藏」): neither what was said nor replied,
@@ -19,6 +21,9 @@ import { expectNoLeak, routerSees } from './support/leak.ts';
 // - E:n written in links (record_decision) and a Task's approving entry: refused for the hidden numbers.
 // - read A<n> of an Artifact submitted in a hidden turn: no turnEnd.
 // - read <name>, list workers: the Worker read as talking with the user directly, nothing more.
+// - search, list entries around an entry, and the three reads of another Coordinator (T33): `routerSees` asks
+//   the Router and an advisor of this one and of a second one in the project; one of another project is
+//   refused everything.
 //
 // Later steps add their stories here (G2 a hand back, G3 a reactivation) with the same check. G1b's: the
 // Worker's session switched after the talk, the brief of the new one having the talk for the Worker.
@@ -34,10 +39,16 @@ const question = {
 };
 
 /** A coordinator whose Worker notes (on T1) the user talks with, beside an advisor sage the Router opened. */
-async function story(stallSilentMs?: number) {
+async function story(stallSilentMs?: number, { owl = true, ...options }: DirectOptions & { owl?: boolean } = {}) {
   const device = new FakeDeviceFiles();
   const files = new FakeFiles();
-  const t = await directWorld({ task: true, deviceFiles: device, files, ...(stallSilentMs ? { stallSilentMs } : {}) });
+  const t = await directWorld({
+    task: true,
+    deviceFiles: device,
+    files,
+    ...(stallSilentMs ? { stallSilentMs } : {}),
+    ...options,
+  });
   expect(t.w.call(t.id, 'open_worker', { name: 'sage', role: 'advisor', message: 'Stand by.' }).ok).toBe(true);
   await t.answer();
   const sage = t.w.coordinators.worker(t.id, 'sage')!.sessions[0]!.sessionId;
@@ -45,13 +56,30 @@ async function story(stallSilentMs?: number) {
   t.w.device.emitAll(sage, claude.turn({ inputs: [t.w.inputs(t.id, sage)[0]!.inputId], reply: 'Standing by.' }));
   await t.w.settle();
   await t.answer();
+  // Its advisor sees no more than its Router does: the property goes without, for its time.
+  const other = await neighbour(t, owl ? 'owl' : undefined);
   /** The entries hidden from the Router: each one's seq, as the story makes them. */
   const hidden: number[] = [];
   const lastTurn = () => t.turnEnds().at(-1)!.seq;
-  return { ...t, device, files, hidden, lastTurn };
+  return { ...t, other, device, files, hidden, lastTurn };
 }
 
 describe('the words said in a Worker’s session', () => {
+  it('keeps rejected private proposals out of all reads and replies', async () => {
+    const t = await story();
+    const seq = t.sayIn(USER);
+    await t.w.settle();
+    const reply = (to: string) => t.w.coordinators.say(t.id, 'reply', { refs: [{ to }] });
+    expect(() => reply('E:' + seq)).toThrow(/不存在/);
+    expect(() => reply('E:99999')).toThrow(/不存在/);
+    expect(
+      t.w.call(t.id, 'propose_questions', { questions: [{ ...question, question: USER }] }, t.session()),
+    ).toMatchObject({ ok: false, reason: expect.stringContaining('directly') });
+    await t.reply(REPLY);
+    expect(t.w.coordinators.questions(t.id)).toEqual([]);
+    expectNoLeak(routerSees(t.w, t.id, t.router, ['sage']), { markers: MARKERS, seqs: [seq, t.lastTurn()] });
+  });
+
   it('excludes private words from recap materials and start suggestions', async () => {
     const t = await story();
     const seq = t.sayIn(USER);
@@ -422,6 +450,149 @@ describe('the words said in a Worker’s session', () => {
   });
 });
 
+describe('the reads that find things (T33)', () => {
+  /** A tool of the host's that a Worker writes its words with, as the Server's comment_issue. */
+  const comment: ToolDef<{ issue: number; text: string }> = {
+    name: 'comment_issue',
+    description: 'Comment.',
+    args: z.object({ issue: z.number(), text: z.string() }),
+    sideEffect: true,
+    handler: () => ({ text: 'Commented.', links: ['#1'] }),
+  };
+
+  it('find what a Worker did while taken over, which its records tell anyway, and nothing said in that turn', async () => {
+    const t = await story(undefined, { hostTools: [{ tool: comment as ToolDef, for: 'workers' }] });
+    const { w, id } = t;
+    w.client.prepare('UPDATE crd_workers SET can_write_tasks = 1 WHERE coordinator_id = ? AND name = ?').run(id, NAME);
+    const seq = t.sayIn(`${USER} file what is left`);
+    w.device.emitAll(t.session(), claude.taken(t.sent(seq)));
+    await w.settle();
+    t.device.write('/work/app/left.md', '# Left');
+    const worker = { coordinatorId: id, sessionId: t.session() };
+    const does = (tool: string, args: unknown) => w.coordinators.callToolAsync(worker, tool, args);
+    expect((await does('create_task', { title: 'pzx-task', content: 'Translate the rest.' })).ok).toBe(true);
+    expect((await does('submit_artifact', { path: 'left.md', title: 'pzx-artifact' })).ok).toBe(true);
+    expect((await does('comment_issue', { issue: 1, text: 'pzx-comment' })).ok).toBe(true);
+    w.device.emitAll(t.session(), [
+      claude.text(REPLY),
+      claude.result({ inputs: [t.sent(seq)], reply: `${REPLY} filed` }),
+    ]);
+    await w.settle();
+    t.hidden.push(seq, t.lastTurn());
+    expect(t.turnEnds().at(-1)).toMatchObject({ expects: null });
+    // The same calls, each with only its own words, are in the reads of all four readers.
+    const seen = routerSees(w, id, t.router, ['sage']);
+    expectNoLeak(seen, { markers: MARKERS, seqs: t.hidden });
+    const callers = [
+      [{ coordinatorId: id, sessionId: w.current(id) }, {}],
+      [{ coordinatorId: id, sessionId: w.coordinators.worker(id, 'sage')!.sessions[0]!.sessionId }, {}],
+      [{ coordinatorId: t.other, sessionId: w.current(t.other) }, { coordinator: id }],
+      [
+        { coordinatorId: t.other, sessionId: w.coordinators.worker(t.other, 'owl')!.sessions[0]!.sessionId },
+        { coordinator: id },
+      ],
+    ] as const;
+    for (const [caller, where] of callers) {
+      const found = w.coordinators.callTool(caller, 'search', { query: 'pzx', ...where });
+      if (!found.ok) throw new Error(found.reason);
+      for (const words of ['pzx-task', 'pzx-artifact', 'pzx-comment']) expect(found.text).toContain(words);
+      expect(found.text).toContain('Found 3 entries');
+      const call = t.thread().find((e) => e.kind === 'worker.call' && e.content.tool === 'create_task')!;
+      const read = w.coordinators.callTool(caller, 'read', { id: 'E:' + call.seq, ...where });
+      expect(read).toMatchObject({ ok: true, text: expect.stringContaining('pzx-task') });
+    }
+  });
+
+  it('answer for a hidden entry as for one that is not there, here and from another Coordinator', async () => {
+    const t = await story();
+    const { w, id } = t;
+    t.hidden.push(t.sayIn(USER));
+    await t.reply(REPLY);
+    t.hidden.push(t.lastTurn());
+    const cancelled = w.coordinators.say(id, USER);
+    w.coordinators.cancelMessage(id, cancelled);
+    const advisor = (of: string, name: string) => ({
+      coordinatorId: of,
+      sessionId: w.coordinators.worker(of, name)!.sessions[0]!.sessionId,
+    });
+    const router = (of: string) => ({ coordinatorId: of, sessionId: w.current(of) });
+    const readers = [
+      [router(id), {}],
+      [advisor(id, 'sage'), {}],
+      [router(t.other), { coordinator: id }],
+      [advisor(t.other, 'owl'), { coordinator: id }],
+    ] as const;
+    for (const [caller, where] of readers)
+      for (const seq of [...t.hidden, cancelled])
+        for (const ask of [
+          (ref: string) => ['read', { id: ref, ...where }] as const,
+          (ref: string) => ['list', { what: 'entries', around: ref, ...where }] as const,
+        ]) {
+          const answer = (ref: string) => {
+            const [tool, args] = ask(ref);
+            const result = w.coordinators.callTool(caller, tool, args);
+            return result.ok ? result : { ...result, reason: result.reason.replaceAll(ref, '<asked>') };
+          };
+          expect(answer('E:' + seq)).toEqual(answer('E:99999'));
+          expect(answer('E:' + seq).ok).toBe(false);
+          expect(answer('E:1').ok).toBe(true);
+        }
+  });
+
+  it('refuse a Coordinator of another project as one that is not there', async () => {
+    const t = await story();
+    const { w, id } = t;
+    const stranger = w.create({ hostTag: 'another project' });
+    w.say(stranger, 'Our plan is out.');
+    await w.settle();
+    await t.answer();
+    const caller = { coordinatorId: stranger, sessionId: w.current(stranger) };
+    const ask = (tool: string, args: Record<string, unknown>) => {
+      const result = w.coordinators.callTool(caller, tool, args);
+      return result.ok ? result : { ...result, reason: result.reason.replaceAll(String(args.coordinator), '<asked>') };
+    };
+    for (const [tool, args] of [
+      ['search', { query: 'e' }],
+      ['list', { what: 'entries' }],
+      ['list', { what: 'entries', around: 'E:1' }],
+      ['read', { id: 'E:1' }],
+      ['read', { id: 'T1' }],
+    ] as const) {
+      expect(ask(tool, { ...args, coordinator: id }).ok).toBe(false);
+      expect(ask(tool, { ...args, coordinator: id })).toEqual(ask(tool, { ...args, coordinator: 'crd_none' }));
+    }
+    const all = ask('search', { query: 'README', project: true });
+    expect(all).toMatchObject({ ok: true, text: expect.not.stringContaining(id) });
+    expect(w.call(t.other, 'search', { query: 'README', project: true })).toMatchObject({
+      ok: true,
+      text: expect.stringContaining(id),
+    });
+    expect(w.call(id, 'search', { query: 'plan is out', project: true })).toMatchObject({
+      ok: true,
+      text: expect.not.stringContaining(stranger),
+    });
+  });
+
+  it('do not show an advisor the reminders, wherever they are read', async () => {
+    const t = await story();
+    const { w, id } = t;
+    expect(w.call(id, 'set_reminder', { after_minutes: 5, text: 'rzx-later' }).ok).toBe(true);
+    expect(w.call(id, 'set_reminder', { after_minutes: 9, text: 'rzx-never' }).ok).toBe(true);
+    expect(w.call(id, 'cancel_reminder', { id: 'R2' }).ok).toBe(true);
+    await w.tick(6 * 60_000);
+    await t.answer();
+    expect(t.records('reminder_due')).toHaveLength(1);
+    const seen = routerSees(w, id, t.router, ['sage']);
+    const by = (who: string) => seen.filter(({ where }) => where.startsWith(who));
+    for (const who of ['Router search', 'Router of ' + t.other])
+      expect(by(who).some(({ text }) => text.includes('rzx-later'))).toBe(true);
+    for (const who of ['sage', 'owl of']) {
+      expect(by(who).length).toBeGreaterThan(20);
+      expect(by(who).filter(({ text }) => /rzx|set_reminder|cancel_reminder/.test(text))).toEqual([]);
+    }
+  });
+});
+
 it('words cancelled, private during takeover or to the Router, reach no Router or advisor read', async () => {
   const t = await story();
   const { w, id } = t;
@@ -451,12 +622,15 @@ it('words cancelled, private during takeover or to the Router, reach no Router o
   expectNoLeak(routerSees(w, id, t.router, ['sage']), { markers: ['qzx'], seqs: [] });
 });
 
-it('private speech never reaches Router reads across arbitrary transitions', async () => {
+// A story a test: ten in one came near its five seconds on a slow machine.
+const transitions = [true, false].flatMap((first) => Array.from({ length: 10 }, (_, nth) => ({ first, nth })));
+it.each(transitions)('private speech never reaches Router reads across arbitrary transitions, taken over first: $first, $nth', async ({ first, nth }) => {
   await fc.assert(
     fc.asyncProperty(
       fc.array(fc.constantFrom('take', 'say', 'release', 'reply', 'peer', 'notify'), { minLength: 6, maxLength: 22 }),
-      async (actions) => {
-        const t = await story();
+      async (then) => {
+        const actions = first ? ['take', ...then] : then;
+        const t = await story(undefined, { owl: false });
         updateCoordinator(t.w.db, t.id, { features: { notify_router: true } });
         const sage = t.w.coordinators.worker(t.id, 'sage')!.sessions[0]!.sessionId;
         let mixed = false;
@@ -502,6 +676,7 @@ it('private speech never reaches Router reads across arbitrary transitions', asy
         expectNoLeak(routerSees(t.w, t.id, t.router, []), { markers: MARKERS, seqs: hidden });
       },
     ),
-    { numRuns: runs(20) },
+    // A path of one number starts at that story of the seed's.
+    { numRuns: runs(1), path: String(nth) },
   );
 });

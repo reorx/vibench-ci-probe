@@ -16,6 +16,7 @@ import {
   statSync,
   writeSync,
 } from 'node:fs';
+import { webBindProblem } from '@vibench/connection/web-bind';
 import { isIP } from 'node:net';
 import { dirname, isAbsolute, join } from 'node:path';
 
@@ -40,6 +41,7 @@ export interface Settings {
     webOrigin: string;
     port: number;
     webPort: number;
+    webBind?: string;
     directPort: number;
     secureCookie: boolean;
     pushProxy?: string;
@@ -140,6 +142,7 @@ const KEYS: KeySpec[] = [
   },
   { key: 'server.port', type: 'integer', initial: 4630, check: port },
   { key: 'server.web_port', type: 'integer', initial: 4638, check: port },
+  { key: 'server.web_bind', type: 'string', shown: () => '（不开局域网入口）', check: webBindProblem },
   { key: 'server.direct_port', type: 'integer', initial: 4632, check: port },
   { key: 'update.check', type: 'boolean', initial: true },
   {
@@ -384,6 +387,7 @@ export function settings(config: HostConfig): Settings {
       webOrigin: get<string>('server.web_origin') ?? HOSTED_SITE[channelOf(config)],
       port: initial('server.port'),
       webPort: initial('server.web_port'),
+      webBind: get('server.web_bind'),
       directPort: initial('server.direct_port'),
       secureCookie: initial('server.secure_cookie'),
       pushProxy: get('server.push_proxy'),
@@ -512,6 +516,7 @@ export function serverEnv(
   };
   const optional: [string, Scalar | undefined][] = [
     ['VIBENCH_HOST_NAME', s.host.name],
+    ['VIBENCH_WEB_BIND', s.server.webBind],
     ['VIBENCH_PORTLESS_NAME', s.portless.name],
     ['VIBENCH_PUSH_PROXY', s.server.pushProxy],
     ['VIBENCH_PUSH_SUBJECT', s.server.pushSubject],

@@ -31,6 +31,7 @@ export const relayJoinBody = z.strictObject({
 const agentChoiceSchema = z.enum(['claude', 'codex', 'agy']);
 /** GET /api/devices/:id/agents?agent=: that one alone, without waiting for the others. */
 export const agentQuery = agentChoiceSchema.optional();
+export const agentParam = agentChoiceSchema;
 
 export const usagePageBody = z
   .object({
@@ -565,6 +566,14 @@ export const coordinatorHandBackBody = z.object({ summary: z.boolean() }).strict
 export const coordinatorMessageBody = z
   .object({
     text: z.string(),
+    refs: z
+      .array(
+        z.union([
+          z.strictObject({ to: z.string() }),
+          z.strictObject({ to: z.string(), quote: z.string(), text: z.string() }),
+        ]),
+      )
+      .optional(),
     attachments: z.array(z.string().min(1)).max(20).optional(),
     to: z.string().optional(),
     via: z.literal('session').optional(),
@@ -572,10 +581,13 @@ export const coordinatorMessageBody = z
     reactivate: z.boolean().optional(),
   })
   .strict()
-  .refine((body) => (body.attachments?.length ?? 0) > 0 || !isBlank(body.text), {
-    message: '消息不能为空或只有空白',
-    path: ['text'],
-  })
+  .refine(
+    (body) => (body.attachments?.length ?? 0) > 0 || body.refs?.some((ref) => 'quote' in ref) || !isBlank(body.text),
+    {
+      message: '消息不能为空或只有空白',
+      path: ['text'],
+    },
+  )
   .refine((body) => body.to !== undefined || (body.via === undefined && body.reactivate === undefined), {
     message: '指定 Worker 后才能在会话里直接谈或重新启用',
     path: ['to'],
@@ -633,6 +645,13 @@ export const coordinatorOverviewQuery = z.object({
     .optional(),
 });
 export const coordinatorThreadQuery = itemsQuery;
+/** The cursor is the package's to read: it refuses one that is none. */
+export const coordinatorSearchBody = z.strictObject({
+  query: z.string().max(256),
+  scope: z.enum(['mine', 'received', 'all']),
+  before: z.string().max(200).optional(),
+  limit: z.number().int().min(1).max(100).optional(),
+});
 export const coordinatorOrdinalParam = z.coerce.number().int().positive();
 export const coordinatorWorkerItemsQuery = itemsQuery.safeExtend({
   session: z.coerce.number().int().positive().optional(),

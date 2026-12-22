@@ -15,8 +15,13 @@ import {
   groupedCoordinator,
   groupedWorld,
   looseWorld,
+  DESIGNER,
   PLAN_REPLY,
   PLANNER,
+  PROPOSED,
+  PROPOSING_ID,
+  proposingWorld,
+  releaseProposed,
   SUMMARY,
 } from '@/storybook/scenes/coordinator-questions.ts';
 import { coordinatorWorld } from '@/storybook/scenes/coordinators.ts';
@@ -642,5 +647,83 @@ export const OutsideBlock: Story = {
     const task = page.thread.querySelector('[data-block="20"] + [data-anchor]');
     await expect(task).toHaveTextContent('search-api建了 T1');
     await expect(task?.nextElementSibling).toContainElement(card);
+  },
+};
+
+// Questions a Worker proposed (kb/plans/2026-12-21-worker-questions-and-artifact-loop/worker-questions.md 验收标准 1、2):
+// under its reply, and in the left column after what waits for the user; read only until the Coordinator sends them.
+
+const PROPOSED_TAG = '提了 3 道题，还没发给你';
+const SENT_TAG = '提的 3 道题已发给你';
+const leftQuestions = (canvasElement: HTMLElement) =>
+  within(
+    within(within(canvasElement).getByRole('complementary', { name: 'Coordinator 的 component' })).getByRole('region', {
+      name: 'Questions',
+    }),
+  );
+
+export const ProposedNotSent: Story = {
+  name: 'Worker 提了 3 道题还没发：回复下有标签、点开只读，左栏写还没发给你，没有「等你回答」',
+  parameters: { url: paths.coordinator(PROPOSING_ID), world: proposingWorld() },
+  play: async ({ canvasElement }) => {
+    const page = await workPage(canvasElement);
+    const tag = await within(page.thread).findByRole('button', { name: PROPOSED_TAG }, LONG);
+    await expect(within(page.thread).queryByRole('group', { name: '等你回答' })).toBeNull();
+    await expect(within(page.thread).queryByText(/propose_questions/)).toBeNull();
+    await userEvent.click(tag);
+    const list = await within(page.thread).findByRole('list', { name: 'Worker 提的题' }, LONG);
+    await expect(list).toHaveTextContent(PROPOSED[0]!);
+    await expect(list).toHaveTextContent('决定接下来细化哪一版。');
+    await expect(list).toHaveTextContent('A 版：卡片建议');
+    await expect(within(list).getAllByText('还没发给你')).toHaveLength(3);
+    await expect(page.panels()).toHaveLength(0);
+
+    const left = leftQuestions(canvasElement);
+    await expect(left.getAllByText(`还没发给你 · ${DESIGNER} 提的`)).toHaveLength(3);
+    await userEvent.click(left.getByRole('button', { name: new RegExp(PROPOSED[1]!) }));
+    await expect(await left.findByRole('list', { name: 'Q2 的内容' })).toHaveTextContent('顶栏建议');
+    await expect(page.panels()).toHaveLength(0);
+  },
+};
+
+export const ProposedThenSent: Story = {
+  name: 'Coordinator 发出 Worker 提的题之后：标签写已发给你，点了打开答题面板里那一组，左栏改成等你回答',
+  parameters: { url: paths.coordinator(PROPOSING_ID), world: proposingWorld() },
+  play: async ({ canvasElement }) => {
+    const page = await workPage(canvasElement);
+    await within(page.thread).findByRole('button', { name: PROPOSED_TAG }, LONG);
+    playCoordinator(server, PROPOSING_ID, (demo) => ({ ...demo, work: releaseProposed(demo.work) }));
+    const tag = await within(page.thread).findByRole('button', { name: SENT_TAG }, LONG);
+    await page.row(`${DESIGNER} 问了 3 个问题：${PROPOSED[0]}`);
+    await expect(
+      await within(page.thread).findByText(
+        'Worker 提的 Q1、Q2、Q3 还没发给你，已提醒 Coordinator 处理',
+        undefined,
+        LONG,
+      ),
+    ).toBeVisible();
+    await expect(leftQuestions(canvasElement).getAllByText(`等你回答 · 来自 ${DESIGNER}`)).toHaveLength(3);
+
+    await userEvent.click(tag);
+    const panel = await page.panel();
+    await expect(await visibleQuestion(panel, 1)).toHaveTextContent(PROPOSED[0]!);
+    await expect(option(await visibleQuestion(panel, 1), /A 版：卡片/)).toHaveTextContent('建议');
+  },
+};
+
+export const ProposedOnPhone: Story = {
+  name: '手机：回复下的标签点开只读，「全局」里的 Questions 写还没发给你',
+  parameters: { url: paths.coordinator(PROPOSING_ID), world: proposingWorld() },
+  globals: { viewport: { value: 'phone', isRotated: false } },
+  play: async ({ canvasElement }) => {
+    const body = within(document.body);
+    await userEvent.click(await body.findByRole('button', { name: PROPOSED_TAG }, LONG));
+    await expect(await body.findByRole('list', { name: 'Worker 提的题' }, LONG)).toHaveTextContent(PROPOSED[2]!);
+    await expect(body.queryByRole('group', { name: '等你回答' })).toBeNull();
+    await userEvent.click(await body.findByRole('button', { name: '查看全局' }, LONG));
+    await waitFor(
+      () => expect(leftQuestions(canvasElement).getAllByText(`还没发给你 · ${DESIGNER} 提的`)).toHaveLength(3),
+      LONG,
+    );
   },
 };

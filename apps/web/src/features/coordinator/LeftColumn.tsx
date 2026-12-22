@@ -4,14 +4,16 @@ import type {
   CoordinatorDecision,
   CoordinatorDetail,
   CoordinatorFlag,
+  CoordinatorQuestion,
   CoordinatorTaskVNext,
 } from '../../lib/api/types.ts';
 import type { WorkerView } from '../../lib/coordinator-view.ts';
 import { decisionMark, flagRows, shortSpan, taskLine, taskRows } from '../../lib/coordinator-work.ts';
 import { formatClock, formatFull } from '../../lib/format.ts';
+import { QuestionSection } from './ProposedQuestions.tsx';
 import { HoverTip } from './HoverTip.tsx';
 import { ArtifactSection } from './Artifacts.tsx';
-import { Ic, Inline, onControl, Rich, Section, TaskIcon } from './parts.tsx';
+import { approvalWords, Ic, Inline, onControl, Rich, Section, TaskIcon } from './parts.tsx';
 import { type ListToggle, WorkHead } from './WorkHead.tsx';
 
 // The left column of the work page (ui/02-work.md「左栏」): the Coordinator's five components.
@@ -26,6 +28,8 @@ interface Props {
   tasks: readonly CoordinatorTaskVNext[];
   decisions: readonly CoordinatorDecision[];
   artifacts: readonly CoordinatorArtifact[];
+  /** Those waiting for the user and those a Worker proposed show here; none, no section. */
+  questions: readonly CoordinatorQuestion[];
   workers: readonly WorkerView[];
   /** Tasks that just changed, drawn with a short flash. */
   fresh: ReadonlySet<number>;
@@ -51,6 +55,7 @@ export function LeftColumn({
   tasks,
   decisions,
   artifacts,
+  questions,
   workers,
   fresh,
   focusFlag = null,
@@ -135,6 +140,7 @@ export function LeftColumn({
           <StatusBody status={status} workers={workers} onWorker={onWorker} />
         </Section>
         {openFlags.length > 0 && flagsSection}
+        <QuestionSection questions={questions} now={now} />
         <Section title="Tasks" count={rows.open.length + rows.finished.length} reveal={focusTask}>
           <TaskList
             rows={rows}
@@ -271,6 +277,12 @@ function TaskList({
             <span className="id">T{task.n}</span>
             {task.title}
           </span>
+          {task.approval && (
+            <span className="mt-1 flex flex-wrap gap-1">
+              <span className="achip [overflow-wrap:anywhere]">{approvalWords(task.approval)}</span>
+              {task.approval.staleSince !== null && <span className="amber text-xs">认可之后又有改动</span>}
+            </span>
+          )}
           {blockedBy !== null || second ? (
             <span className="t2">
               {blockedBy !== null ? (

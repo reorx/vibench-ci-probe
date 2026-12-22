@@ -4,6 +4,7 @@ import { Link, useNavigate, useParams } from 'react-router';
 import { openCoordinatorWindow } from './window.ts';
 import { paths } from '../../app/paths.ts';
 import type { AgentEntry } from '../../lib/api/types.ts';
+import { copyText } from '../../lib/copy-text.ts';
 import { commandFailure } from '../../lib/coordinator-error.ts';
 import {
   checkTitle,
@@ -52,8 +53,8 @@ interface Props
   routerBusy: boolean;
   onFeedback: () => void;
   onClose: () => void;
-  /** Opens 「我的消息」 in place of the menu (the phone's way to it). */
-  onMine?: () => void;
+  /** Opens 「搜索消息」 in place of the menu (the phone's way to it). */
+  onSearch?: () => void;
 }
 
 function CopyId({ id }: { id: string }) {
@@ -65,7 +66,7 @@ function CopyId({ id }: { id: string }) {
   }, [result]);
   async function copy() {
     try {
-      await navigator.clipboard.writeText(id);
+      await copyText(id);
       setResult('copied');
     } catch {
       setResult('manual');
@@ -111,7 +112,7 @@ export function TitleMenu({
   routerBusy,
   onFeedback,
   onClose,
-  onMine,
+  onSearch,
   onRename,
   onEnd,
   onReopen,
@@ -192,9 +193,9 @@ export function TitleMenu({
                       反馈问题
                     </button>
                   )}
-                  {onMine && (
-                    <button type="button" className="pf-link" onClick={onMine}>
-                      我的消息
+                  {onSearch && (
+                    <button type="button" className="pf-link" onClick={onSearch}>
+                      搜索消息
                     </button>
                   )}
                   {!ended && onRename && (

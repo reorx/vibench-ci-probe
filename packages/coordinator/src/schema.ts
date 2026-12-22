@@ -31,7 +31,7 @@ export const crdCoordinators = sqliteTable(
   'crd_coordinators',
   {
     id: text('id').primaryKey(),
-    /** The host's mark of what it belongs to; not read by the package. */
+    /** The host's mark of what it belongs to. The package only compares two for being equal (sameProject). */
     hostTag: text('host_tag').notNull(),
     createdBy: text('created_by').notNull(),
     deviceId: text('device_id').notNull(),
@@ -382,7 +382,8 @@ export const crdQuestions = sqliteTable(
     forWorker: text('for_worker'),
     links: text('links', { mode: 'json' }).$type<string[]>().notNull(),
     askedEntry: integer('asked_entry').notNull(),
-    status: text('status').$type<'open' | 'answered' | 'cancelled' | 'skipped'>().notNull(),
+    proposedEntry: integer('proposed_entry'),
+    status: text('status').$type<'proposed' | 'open' | 'answered' | 'cancelled' | 'skipped'>().notNull(),
     statusSince: text('status_since').notNull(),
     answer: text('answer', { mode: 'json' }).$type<Answer>(),
     answeredBy: text('answered_by'),
@@ -478,6 +479,8 @@ export const crdArtifacts = sqliteTable(
     /** The seq of the worker.call that submitted it. */
     entry: integer('entry').notNull(),
     title: text('title').notNull(),
+    bundleSha256: text('bundle_sha256'),
+    bundleSize: integer('bundle_size'),
     /** Where it was on the device, absolute. */
     path: text('path').notNull(),
     name: text('name').notNull(),
@@ -493,6 +496,26 @@ export const crdArtifacts = sqliteTable(
   ],
 );
 export type ArtifactRow = typeof crdArtifacts.$inferSelect;
+
+/** Member metadata survives cleanup, like the main file's. */
+export const crdArtifactFiles = sqliteTable(
+  'crd_artifact_files',
+  {
+    coordinatorId: text('coordinator_id').notNull(),
+    n: integer('n').notNull(),
+    version: integer('version').notNull(),
+    relPath: text('rel_path').notNull(),
+    fileId: text('file_id').notNull(),
+    name: text('name').notNull(),
+    mime: text('mime').notNull(),
+    size: integer('size').notNull(),
+    sha256: text('sha256').notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.coordinatorId, t.n, t.version, t.relPath] }),
+    uniqueIndex('crd_artifact_files_file_id').on(t.fileId),
+  ],
+);
 
 /** Files a Worker's reply mentions that are files on the device (D272): read live, no snapshot. Only unsubmitted documents are flagged to the Router. */
 export const crdReplyFiles = sqliteTable(

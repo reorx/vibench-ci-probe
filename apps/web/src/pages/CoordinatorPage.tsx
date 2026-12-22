@@ -13,7 +13,7 @@ import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'reac
 import { useCoordinator, useCoordinatorList, useWatchedSession } from '@/app/coordinator-queries.ts';
 import { paths } from '@/app/paths.ts';
 import { useClaudeApiCredentials, useDevices, useProjects, useStreamState, useTimeline } from '@/app/queries.ts';
-import { afterCancelled, answerDrafts, api, coordinatorDrafts, sync } from '@/app/runtime.ts';
+import { afterCancelled, annotationDrafts, answerDrafts, api, coordinatorDrafts, sync } from '@/app/runtime.ts';
 import { CallDetail } from '@/features/coordinator/CallDetail.tsx';
 import { middleLink } from '@/features/coordinator/window.ts';
 import { namedArtifact } from '@/lib/coordinator-artifacts.ts';
@@ -54,7 +54,8 @@ import { workerDraftKey } from '@/lib/coordinator-draft.ts';
 import { groupWaits, questionGroups } from '@/lib/coordinator-question.ts';
 import type { CoordinatorOverview, CoordinatorThreadShown } from '@/lib/coordinator-sync.ts';
 import { emptyThreadCache, hasNewer, threadShown } from '@/lib/coordinator-thread-cache.ts';
-import { sentDirectTo } from '@/lib/coordinator-thread.ts';
+import { replyRefs } from '@/lib/coordinator-refs.ts';
+import { sentDirectTo, type ThreadEntry } from '@/lib/coordinator-thread.ts';
 import { workerViews } from '@/lib/coordinator-view.ts';
 import { workerThought } from '@/lib/coordinator-work.ts';
 import { redrawn } from '@/lib/redraws.ts';
@@ -141,6 +142,7 @@ export function CoordinatorPage() {
         coordinatorId={id}
         files={[file]}
         list={artifacts}
+        ended={summary?.state === 'ended'}
         index={0}
         onIndex={() => {}}
         onVersion={(next) => void navigate(paths.coordinatorArtifact(id, next), { replace: true })}
@@ -336,7 +338,8 @@ const Opened = memo(function Opened({
   const cancelKey = ['coordinator-cancel', id];
   const cancelMessage = useMutation({
     mutationKey: cancelKey,
-    mutationFn: (seq: number) => sync.coordinators.cancelMessage(id, seq),
+    mutationFn: (seq: number) =>
+      sync.coordinators.cancelMessage(id, seq, (entry) => annotationDrafts.takeBack(id, entry)),
   });
   const cancelling = useMutationState({
     filters: { mutationKey: cancelKey, status: 'pending' },
@@ -463,6 +466,7 @@ const Opened = memo(function Opened({
     onNewer: () => read('读不到新内容', () => sync.coordinators.loadLatest(id)),
     onFull: (seq) => read('读不到全文', () => sync.coordinators.loadEntry(id, seq)),
     onAt: (seq) => read('读不到那条记录', () => sync.coordinators.loadAt(id, seq)),
+    load: (seq) => sync.coordinators.loadAt(id, seq),
     focusBlock: !came?.handled && focus?.kind === 'router' ? currentBlock : null,
     focusToken,
     handled: came?.handled && !arrived.waited ? { words: came.handled, onClose: () => replaceSearch({}) } : undefined,
@@ -503,6 +507,14 @@ const Opened = memo(function Opened({
   };
 
   const ended = summary.state === 'ended';
+  const unsentAnnotations = useMemo(
+    () => ({
+      count: (artifact: string) => annotationDrafts.get(id, artifact).annotations.length,
+      back: (entry: ThreadEntry) => annotationDrafts.takenBack(id, entry),
+      subscribe: annotationDrafts.subscribe,
+    }),
+    [id],
+  );
   const nowDate = useMemo(() => new Date(now), [now]);
   const talk: WorkerTalk = {
     drafts,
@@ -609,15 +621,17 @@ const Opened = memo(function Opened({
         url: (fileId) => api.coordinatorFileUrl(id, fileId),
         page: (fileId) => api.coordinatorPageUrl(id, fileId),
       }}
-      viewer={(view) => <CoordinatorFileViewer coordinatorId={id} {...view} />}
+      viewer={(view) => <CoordinatorFileViewer coordinatorId={id} ended={ended} {...view} />}
+      unsentAnnotations={unsentAnnotations}
       onSend={() =>
-        drafts.send(id, (text, attachments) => {
+        drafts.send(id, (text, attachments, reply) => {
           setCommandError(null);
           setSentTo(null);
           answerDrafts.dismiss(id);
           // Said under the input only while nothing was written since: writing on before the receipt took it away.
           const went = drafts.get(id).edit;
-          return sync.coordinators.send(id, text, attachments).then(
+          const pointed = reply && { refs: replyRefs(reply) };
+          return sync.coordinators.send(id, text, attachments, pointed).then(
             (entry) => {
               if (drafts.get(id).edit === went) setSentTo(sentDirectTo(entry));
             },
@@ -665,6 +679,7 @@ const Opened = memo(function Opened({
       threshold={ended ? undefined : threshold}
       onSwitchRouterModel={ended ? undefined : switchModel.mutateAsync}
       onSwitchRouter={ended ? undefined : () => switchRouter.mutateAsync()}
+      onSearch={(input, signal) => api.searchCoordinator(id, input, signal)}
       onWorkerDisplay={(name, input) => sync.coordinators.setWorkerDisplay(id, name, input)}
       onArchiveWorker={
         ended

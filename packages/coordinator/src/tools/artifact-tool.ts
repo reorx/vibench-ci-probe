@@ -2,8 +2,9 @@ import { artifactParam, artifactRefusalText, artifactSubmitted, submitArtifactTe
 import { z } from 'zod';
 import type { Ctx } from '../context.ts';
 import { baseName, resolvePath } from '../files/paths.ts';
+import { readBundle, type Snapshot } from '../files/artifact-bundle.ts';
 import { artifactId, latestAtPath } from '../components/artifacts.ts';
-import { insertArtifact, nextArtifact } from '../store.ts';
+import { insertArtifact, insertArtifactFile, nextArtifact } from '../store.ts';
 import type { Prepared, ToolDef } from './table.ts';
 
 // submit_artifact (kb/plans/coordinator/artifacts.md, D266–D276): a Worker's file as a snapshot. The
@@ -11,20 +12,12 @@ import type { Prepared, ToolDef } from './table.ts';
 // Artifact and the call are written in one. Every Worker has it, whatever its Task switch; the Router
 // does not (B2 of kb/reviews/2026-12-08-rl-att-rev.md).
 
-interface Snapshot {
-  path: string;
-  name: string;
-  bytes: Uint8Array;
-  size: number;
-  sha256: string;
-}
-
 const args = z.object({
   path: z.string().min(1).describe(artifactParam.path),
   title: z.string().trim().min(1).describe(artifactParam.title),
 });
 
-/** Submissions of one session one after another: one file's bytes in memory at a time per session. */
+/** Submissions of one session one after another: one snapshot's bytes in memory at a time per session. */
 const queues = new WeakMap<Ctx, Map<string, Promise<unknown>>>();
 function inTurn<T>(ctx: Ctx, sessionId: string, run: () => Promise<T>): Promise<T> {
   const bySession = queues.get(ctx) ?? new Map<string, Promise<unknown>>();
@@ -80,8 +73,8 @@ export function artifactTool(ctx: Ctx): ToolDef {
                 : 'unreadable',
           });
         }
-        const { bytes, size, sha256 } = read.value;
-        return { ok: true, value: { path, name: baseName(path), bytes, size, sha256 } };
+        const main = { ...read.value, path, name: baseName(path) };
+        return { ok: true, value: await readBundle(ctx, coordinator.deviceId, deadline, main) };
       });
     },
     handler(tx, { caller, worker, seq, turn }, a, prepared) {
@@ -96,13 +89,19 @@ export function artifactTool(ctx: Ctx): ToolDef {
         last.sessionId === caller.sessionId &&
         last.turn === turn &&
         last.sha256 === snapshot.sha256 &&
+        last.bundleSha256 === snapshot.bundleSha256 &&
         last.title === a.title &&
         !last.clearedAt;
       const n = last?.n ?? nextArtifact(tx, id);
       const version = last ? (last.version ?? 1) + (same ? 0 : 1) : 1;
       const key = artifactId(n, version);
       const result = {
-        text: artifactSubmitted(key, version > 1 ? artifactId(n, version - 1) : undefined),
+        text: artifactSubmitted(
+          key,
+          version > 1 ? artifactId(n, version - 1) : undefined,
+          snapshot.files.length,
+          snapshot.skipped,
+        ),
         links: [key],
       };
       if (same) return result;
@@ -122,9 +121,26 @@ export function artifactTool(ctx: Ctx): ToolDef {
         mime: file.mime,
         size: snapshot.size,
         sha256: snapshot.sha256,
+        bundleSha256: snapshot.bundleSha256,
+        bundleSize: snapshot.bundleSize,
         fileId: file.id,
         createdAt: ctx.now(),
       });
+      for (const { path: relPath, name, bytes, sha256, size } of snapshot.files) {
+        const mime = /\.css$/i.test(name) ? 'text/css' : /\.m?js$/i.test(name) ? 'text/javascript' : undefined;
+        const member = ctx.host.files!.put(tx, id, { name, bytes, sha256, ...(mime && { mime }) });
+        insertArtifactFile(tx, {
+          coordinatorId: id,
+          n,
+          version,
+          relPath,
+          fileId: member.id,
+          name,
+          mime: member.mime,
+          size,
+          sha256,
+        });
+      }
       ctx.changed(id);
       return result;
     },

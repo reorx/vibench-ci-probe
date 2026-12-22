@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Link, useNavigate } from 'react-router';
 import { paths } from '@/app/paths.ts';
 import { useProject, useSetupGuide } from '@/app/queries.ts';
+import { COMMUNITY_URL, DiscordMark } from '@/components/community.tsx';
 import { AGENT_NAMES } from '@/lib/devices.ts';
 import { firstRun } from '@/lib/first-run.ts';
 import { DONE_CLOSED_KEY, stepStatus } from '@/lib/setup-guide.ts';
@@ -76,6 +77,13 @@ export function FirstRunStrip({
               。
             </>
           )}
+        </p>
+        <p className="sg-comm">
+          <DiscordMark size={14} />
+          新版本的消息和用户之间的交流都在 Discord。{' '}
+          <a href={COMMUNITY_URL} target="_blank" rel="noopener noreferrer">
+            加入 Vibench 社区 ↗
+          </a>
         </p>
         <div className="acts">
           <Btn kind="quiet" onClick={onMenu}>

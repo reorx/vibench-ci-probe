@@ -140,10 +140,11 @@ def install():
         MISE_GLOBAL_CONFIG_FILE=str(tools/'global.toml'),MISE_TRUSTED_CONFIG_PATHS=str(root/'slots'),
         MISE_YES='1',VIBENCH_TEST_WORKERS='6',VIBENCH_TEST_UNLOCKED='1',
         npm_config_manage_package_manager_versions='false')
-    versions = ['node@24.18.0','bun@1.4.2','pnpm@10.15.0']
+    versions = ['node@24.18.0','bun@1.4.5','pnpm@10.15.0']
     os.environ['PATH'] = ':'.join([str(tools/'MISE_DATA_DIR'/'installs'/v.replace('@','/')/('' if v.startswith('pnpm@') else 'bin'))
         for v in versions]+[str(tools/'UV_PYTHON_BIN_DIR'),os.environ['PATH']])
-    stamp = tools/'ready'
+    # One stamp per set of versions: they are installed side by side, and a branch on other versions keeps its own.
+    stamp = tools/('ready '+' '.join(versions))
     if not stamp.exists():
         checked(['git','config','--global','user.name','Vibench tests'])
         checked(['git','config','--global','user.email','test@example.invalid'])

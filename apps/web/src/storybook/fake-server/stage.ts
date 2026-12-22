@@ -3,6 +3,7 @@ import type { SaveAgentPresetInput } from '@/lib/api/types.ts';
 import { type ApiClient, ApiError, type ItemsQuery, OutcomeUnknownError } from '@/lib/api/client.ts';
 import type {
   Category,
+  CoordinatorRef,
   CreateSessionInput,
   Device,
   DeviceAgent,
@@ -189,6 +190,8 @@ export class Stage {
     reactivate?: boolean;
     /** The names of the uploads sent with the words, when there are any. */
     files?: string[];
+    /** What the words point at, when they do. */
+    refs?: CoordinatorRef[];
   }> = [];
   private readonly heldResponses = new Map<keyof ApiClient, Array<(failure?: Failure) => void>>();
   private readonly sources = new Set<FakeEventSource>();

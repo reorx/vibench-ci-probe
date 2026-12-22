@@ -1851,6 +1851,32 @@ function archivedWorld() {
   return world;
 }
 
+/** Three archived Workers whose names run the other way from when they were archived. */
+function archivedInTurnsWorld() {
+  const archived = (name: string, at: number) =>
+    worker(name, null, {
+      status: 'archived',
+      archivedAt: TALK_AT(at),
+      currentSession: null,
+      sessions: [{ n: 1, id: `as_${name}`, startedAt: TALK_AT(1), endedAt: TALK_AT(at), endedReason: null }],
+    });
+  return searchWorld((work) => ({
+    workers: [...work.workers, archived('alpha-probe', 2), archived('beta-probe', 6), archived('gamma-probe', 4)],
+  }));
+}
+
+export const ArchivedWorkersByTime: Story = {
+  name: '展开已归档：最近归档的在最上面，不按名字',
+  parameters: { url: paths.coordinator('c-search'), world: archivedInTurnsWorld() },
+  play: async ({ canvasElement }) => {
+    const page = await workPage(canvasElement);
+    const section = await within(page.workers).findByRole('region', { name: '已归档' }, LONG);
+    await userEvent.click(within(section).getByRole('button', { expanded: false }));
+    const names = () => [...section.querySelectorAll('.row.w .nm')].map((el) => el.textContent);
+    await waitFor(() => expect(names()).toEqual(['beta-probe', 'gamma-probe', 'alpha-probe']), LONG);
+  },
+};
+
 export const ReactivateWorker: Story = {
   name: '直通这一批（做得了）：归档的 Worker 说话前先确认，取消不发、原稿留着；确认后重新启用并发送',
   parameters: { url: paths.coordinator('c-search'), world: archivedWorld() },

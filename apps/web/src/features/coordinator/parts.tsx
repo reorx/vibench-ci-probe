@@ -13,13 +13,14 @@ import {
 import { AtSign } from 'lucide-react';
 import type { ExtraProps, Options } from 'react-markdown';
 import Markdown from '../../components/Markdown.tsx';
+import { Image } from '../../components/Prose.tsx';
 import { useIssues } from '@/app/queries.ts';
 import { IssueProject, OpenIssueDialog, type OpenIssue } from './open-issue.ts';
 import { HoverAction, HoverTip } from './HoverTip.tsx';
 import type { CoordinatorArtifact, CoordinatorTaskVNext } from '../../lib/api/types.ts';
 import { namedArtifact, parseArtifactId } from '../../lib/coordinator-artifacts.ts';
 import { rehypeRefs } from '../../lib/coordinator-markdown.ts';
-import { inlineTokens } from '../../lib/coordinator-thread.ts';
+import { inlineTokens, type ThreadEntry } from '../../lib/coordinator-thread.ts';
 import { redrawn } from '../../lib/redraws.ts';
 import type { WorkerView } from '../../lib/coordinator-view.ts';
 import { stateWords, workerFacts, workerKey } from '../../lib/coordinator-work.ts';
@@ -50,6 +51,16 @@ export function TaskIcon({ task }: { task: CoordinatorTaskVNext }) {
   );
 }
 
+export function approvalWords({ kind, by }: NonNullable<CoordinatorTaskVNext['approval']>) {
+  const label = {
+    independent: '独立验证',
+    self: '实现者自己验的',
+    user: '你认可的',
+    coordinator: 'Coordinator 标的',
+  }[kind];
+  return by ? label + ' · ' + by : label;
+}
+
 export function taskWords(status: string): string {
   return TASK_WORDS[status] ?? status;
 }
@@ -63,11 +74,27 @@ interface RichProps {
 /** Takes the user to a Question's answer card: wherever `Q2` is written, it can be followed. */
 export const GoQuestion = createContext<((n: number) => void) | null>(null);
 
+/** How many annotations are written on a version (`A3-2`) and not sent, in this browser. */
+export interface UnsentAnnotations {
+  count: (artifact: string) => number;
+  /** How many of those are back from a message that was cancelled. */
+  back: (entry: ThreadEntry) => number;
+  subscribe: (listener: () => void) => () => void;
+}
+
 /** The Coordinator's Artifacts, and what opens one in the viewer. */
 export interface ArtifactAccess {
   list: readonly CoordinatorArtifact[];
-  /** Opens this version; `among` is the group it is stepped through, every file without. Absent without a viewer. */
-  open?: (artifact: CoordinatorArtifact, among?: readonly CoordinatorArtifact[]) => void;
+  /**
+   * Opens this version; `among` is the group it is stepped through, every file without. `focus`: with its
+   * annotations beside it, at those of a message when it names one. Absent without a viewer.
+   */
+  open?: (
+    artifact: CoordinatorArtifact,
+    among?: readonly CoordinatorArtifact[],
+    focus?: { entry?: number },
+  ) => void;
+  unsent?: UnsentAnnotations;
 }
 
 /** For the tags and the `A3-1`s deep in the columns: wherever an Artifact is named, it can be opened. */
@@ -416,11 +443,6 @@ function Table({ node: _, ...props }: ComponentProps<'table'> & ExtraProps) {
       <table {...props} />
     </div>
   );
-}
-
-/** What an agent wrote does not make the page fetch: an image is read as its description. */
-function Image({ alt }: ComponentProps<'img'> & ExtraProps) {
-  return <>{alt}</>;
 }
 
 const DRAWN = { span: Span, table: Table, img: Image };

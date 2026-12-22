@@ -318,6 +318,40 @@ it.each(['logout', 'user', 'host'])('%s 隔离草稿和缓存，旧写回执不�
   client.clear();
 });
 
+it.each(['end', 'reopen'] as const)(
+  '列表里的 %s：同时只发一次，离线不发，答复丢了算结果未知，成没成都重读这个项目',
+  async (command) => {
+    const { api, client, deck } = setup();
+    const sent = vi.spyOn(api, command === 'end' ? 'endCoordinator' : 'reopenCoordinator');
+    const refresh = vi.spyOn(deck, 'refresh');
+    const run = () => deck[command]('crd_1', 'p');
+
+    onlineManager.setOnline(false);
+    await expect(run()).rejects.toMatchObject({ code: 'offline' });
+    expect(sent).not.toHaveBeenCalled();
+    onlineManager.setOnline(true);
+
+    const { summary, meta, router, rev } = s.started.coordinator;
+    const answer = Promise.withResolvers<never>();
+    sent.mockReturnValueOnce(answer.promise);
+    const first = run();
+    await expect(run()).rejects.toMatchObject({ code: 'deck_busy' });
+    expect(refresh).not.toHaveBeenCalled();
+    answer.resolve({ rev, summary, meta, router } as never);
+    await first;
+    expect(sent.mock.calls).toEqual([['crd_1']]);
+    expect(refresh.mock.calls).toEqual([['p']]);
+
+    sent.mockRejectedValueOnce(new ApiError(409, 'coordinator_ended', '已经结束'));
+    await expect(run()).rejects.toMatchObject({ code: 'coordinator_ended' });
+    sent.mockRejectedValueOnce(new ApiError(0, 'network_error', '连不上 Server'));
+    await expect(run()).rejects.toBeInstanceOf(OutcomeUnknownError);
+    expect(sent).toHaveBeenCalledTimes(3);
+    expect(refresh).toHaveBeenCalledTimes(3);
+    client.clear();
+  },
+);
+
 it('离线不排队，结果未知或冲突只补读，绝不补发，写成功不等重读', async () => {
   const { api, client, deck, sync } = setup();
   const start = vi.spyOn(api, 'startDeck').mockRejectedValue(new OutcomeUnknownError());

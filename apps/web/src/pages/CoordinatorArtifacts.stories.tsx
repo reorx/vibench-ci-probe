@@ -7,6 +7,9 @@ import {
   API_WORKER,
   ARTIFACTS_ID,
   artifactsWorld,
+  BUNDLES_ID,
+  bundlesWorld,
+  CHECKER,
   DESIGN_B,
   DESIGNER,
   LONG_TITLE,
@@ -536,5 +539,144 @@ export const PhoneCleared: Story = {
     const dialog = await opened('旧版，共 3 版');
     await clearedBody(dialog);
     await expect(within(dialog).queryByRole('button', { name: '看最新版' })).toBeNull();
+  },
+};
+
+// Artifacts that brought files along (kb/plans/2026-12-21-worker-questions-and-artifact-loop/artifact-bundles.md
+// 验收标准 2–4): one row each, the files in the viewer, a link to another file of the group opened there.
+
+const BUNDLES = { url: paths.coordinator(BUNDLES_ID), world: bundlesWorld() };
+
+/** Every image of the group in a Markdown file shown, loaded. */
+async function loadedImages(dialog: HTMLElement, count: number) {
+  await waitFor(() => {
+    const images = [...dialog.querySelectorAll<HTMLImageElement>('img[data-bundle-file]')];
+    expect(images).toHaveLength(count);
+    for (const image of images) expect(image.complete && image.naturalWidth > 0).toBe(true);
+  }, LONG);
+}
+
+const filesMenu = async (dialog: HTMLElement) => {
+  await userEvent.click(within(dialog).getByRole('button', { name: /^另带 \d+ 个文件/ }));
+  return within(document.body).findByRole('menu', { name: /另带|这一版带的文件/ }, LONG);
+};
+
+export const BundleRows: Story = {
+  name: '带文件的 Artifact：左栏和回复下面都是一条，写着另带几个文件',
+  parameters: BUNDLES,
+  play: async ({ canvasElement }) => {
+    const page = await workPage(canvasElement);
+    await expect(page.listed()).toEqual(['A3', 'A2', 'A1']);
+    await expect(page.row('A1')).toHaveTextContent(`${CHECKER} · 另带 3 个文件`);
+    await expect(page.row('A2')).toHaveTextContent('另带 3 个文件');
+    const tags = within(page.thread).getByRole('group', { name: `${CHECKER} 这一回合交的文件` });
+    await expect(tags).toHaveTextContent('A1-1界面检查页另带 3 个文件');
+    await expect(tags).toHaveTextContent('A2-1验证报告另带 3 个文件');
+  },
+};
+
+export const BundlePage: Story = {
+  name: '带文件的页面：图片和样式写进页面里，在沙箱的框里加载，没有新标签页打开',
+  parameters: BUNDLES,
+  play: async ({ canvasElement }) => {
+    const page = await workPage(canvasElement);
+    await userEvent.click(page.row('A1'));
+    const dialog = await opened('A1-1');
+    const frame = await waitFor(() => {
+      const found = dialog.querySelector<HTMLIFrameElement>('iframe[data-bundle-page]');
+      expect(found).not.toBeNull();
+      return found!;
+    }, LONG);
+    await expect(frame).toHaveAttribute('sandbox', 'allow-scripts');
+    await expect(frame.src).toMatch(/^blob:/);
+    const html = await (await fetch(frame.src)).text();
+    await expect(html.match(/<img src="data:image\/png;base64,/g)).toHaveLength(2);
+    await expect(html).toContain('<style>h1 { color: rgb(200, 0, 0); }</style>');
+    // Not brought along: as it was written.
+    await expect(html).toContain('src="https://example.com/x.png"');
+    await expect(within(dialog).queryByRole('link', { name: '新标签页打开' })).toBeNull();
+    await expect(within(dialog).getByRole('link', { name: '下载' })).toBeVisible();
+  },
+};
+
+export const BundleMarkdown: Story = {
+  name: '带截图的 Markdown 报告：三张图都显示，网上的和目录外的只显示说明',
+  parameters: BUNDLES,
+  play: async ({ canvasElement }) => {
+    const page = await workPage(canvasElement);
+    await userEvent.click(page.row('A2'));
+    const dialog = await opened('A2-1');
+    await heading(dialog, '验证报告');
+    await loadedImages(dialog, 3);
+    const text = dialog.querySelector<HTMLElement>('[data-text-as="markdown"]')!;
+    await expect(text).toHaveTextContent('网上的图');
+    await expect(text).toHaveTextContent('没带上的图');
+  },
+};
+
+export const BundleLinks: Story = {
+  name: '带文件的 plan：点链接在查看器里打开同组的文档，它的图也在，能返回；文件清单里单独打开和下载',
+  parameters: BUNDLES,
+  play: async ({ canvasElement }) => {
+    const page = await workPage(canvasElement);
+    await userEvent.click(page.row('A3'));
+    const dialog = await opened('A3-1');
+    await heading(dialog, '搜索改版的 plan');
+    await userEvent.click(within(dialog).getByRole('button', { name: '第一期的 spec' }));
+    await heading(dialog, '第一期 spec');
+    await expect(head(dialog)).toHaveTextContent('spec-a.md');
+    await expect(head(dialog)).toHaveTextContent('随主文件一起交的文件');
+    await loadedImages(dialog, 1);
+    await userEvent.click(within(dialog).getByRole('button', { name: '返回 index.md' }));
+    await heading(dialog, '搜索改版的 plan');
+    await expect(dialog.querySelector('[data-viewer-back]')).toBeNull();
+
+    // A link back to the main file from the other one goes back too.
+    await userEvent.click(within(dialog).getByRole('button', { name: '第一期的 spec' }));
+    await userEvent.click(await within(dialog).findByRole('button', { name: '总 plan' }, LONG));
+    await heading(dialog, '搜索改版的 plan');
+
+    const menu = await filesMenu(dialog);
+    await expect(within(menu).getAllByRole('menuitemradio').map((item) => item.textContent)).toEqual([
+      expect.stringMatching(/^index\.md主文件/),
+      expect.stringMatching(/^spec-a\.md/),
+      expect.stringMatching(/^img\/flow\.png/),
+    ]);
+    await userEvent.click(within(menu).getByRole('menuitemradio', { name: /img\/flow\.png/ }));
+    await waitFor(() => expect(within(dialog).getByRole('img', { name: 'flow.png' })).toBeVisible(), LONG);
+    await expect(within(dialog).getByRole('link', { name: '下载' })).toHaveAttribute('download', 'flow.png');
+    await expect(within(dialog).getByRole('button', { name: '返回 index.md' })).toBeVisible();
+  },
+};
+
+export const BundleCleared: Story = {
+  name: '带文件的 Artifact 内容已清理：清单还在，打开哪个都说已清理',
+  parameters: { ...BUNDLES, world: bundlesWorld(true) },
+  play: async ({ canvasElement }) => {
+    const page = await workPage(canvasElement);
+    await expect(page.row('A2')).toHaveTextContent('另带 3 个文件');
+    await userEvent.click(page.row('A2'));
+    const dialog = await opened('A2-1');
+    await clearedBody(dialog);
+    const menu = await filesMenu(dialog);
+    await userEvent.click(within(menu).getByRole('menuitemradio', { name: /screens\/list\.png/ }));
+    await waitFor(() => expect(head(dialog)).toHaveTextContent('screens/list.png'), LONG);
+    await clearedBody(dialog);
+  },
+};
+
+export const BundlePhone: Story = {
+  name: '手机：带截图的报告图都显示，文件清单只有图标',
+  globals: PHONE.globals,
+  parameters: { ...BUNDLES, viewport: PHONE.viewport },
+  play: async () => {
+    const body = within(document.body);
+    await userEvent.click(await body.findByRole('button', { name: '查看全局' }, LONG));
+    await body.findByRole('button', { name: '关闭全局' }, LONG);
+    await userEvent.click(document.querySelector<HTMLElement>('[data-artifact="A2"]')!);
+    const dialog = await opened('验证报告');
+    await loadedImages(dialog, 3);
+    const button = within(dialog).getByRole('button', { name: /^另带 3 个文件/ });
+    await expect(button.getBoundingClientRect().width).toBeLessThanOrEqual(44);
   },
 };

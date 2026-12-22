@@ -1,4 +1,4 @@
-import { THREAD_KEY, threadEntry, type ThreadEntry } from './thread.ts';
+import { threadEntry, type ThreadEntry, threadKey, type ThreadOf } from './thread.ts';
 // The Router's tools as it sees them (kb/plans/coordinator/coordinator-loop.md「这一期的工具」): each tool's
 // description and its parameters', what a call returns, and why one is turned away. Plain data in,
 // text out: the coordinator package reads the values and has cut the long ones already.
@@ -41,6 +41,26 @@ export const ROUTER_TOOL_TEXT = {
       before:
         'Entries only. List entries before this ID, which is E: followed by a positive integer without leading zeros. Default: the latest.',
       limit: 'Entries only: how many, at most 100. Default 20.',
+      around:
+        'Entries only. List this entry (E: followed by its number) with those before and after it, limit in all. Not with before.',
+      coordinator: 'Entries only. Another Coordinator of this project, by its ID.',
+    },
+  },
+  search: {
+    description:
+      'Find something said or done earlier: the latest Thread entries with the given words, one line each with the time, who, and the words around the match. Narrow with from, since and until. Use context to see what came before and after each match, or list entries with around for a single entry. Use read for the full text of an entry.',
+    params: {
+      query:
+        'One to eight words, separated by spaces. An entry matches when it has all of them, as written; only the case of ASCII letters is ignored.',
+      from: 'user, router or the name of a Worker: only what they said or did.',
+      since: 'Local date or time, such as 2026-12-18 or 2026-12-18T14:00.',
+      until: 'Same form as since. A date includes that whole day.',
+      context: 'How many entries to show before and after each match, at most 5. Default 0.',
+      project:
+        'Search every Coordinator of this project, ended ones included: how many matches each has and its latest three. Not with coordinator, before or context.',
+      coordinator: 'Search another Coordinator of this project, by its ID. Default: this one.',
+      before: 'Only matches before this entry: E: followed by its number.',
+      limit: 'How many matches, at most 30. Default 10. The latest are shown.',
     },
   },
   read: {
@@ -66,6 +86,16 @@ export const ROUTER_TOOL_TEXT = {
 } as const satisfies Record<string, RouterToolText>;
 
 export type RouterToolName = keyof typeof ROUTER_TOOL_TEXT;
+
+export const LIST_ERRORS = {
+  only: 'Use around and coordinator only to list entries',
+  both: 'Use either before or around',
+};
+export const SEARCH_ERRORS = {
+  query: 'Supply one to eight words',
+  time: 'Supply a local date such as 2026-12-18 or a local time such as 2026-12-18T14:00',
+  project: 'Use project without coordinator, before and context',
+};
 
 export const reminderTextError =
   'Supply reminder text with 1 to 500 characters and at least one non-whitespace character';
@@ -149,15 +179,21 @@ export function routerDecisionLine(line: RouterDecisionLine): string {
 
 export type RouterListInput =
   | { what: 'decisions'; lines: RouterDecisionLine[] }
-  | { what: 'entries'; lines: ThreadEntry[]; earlier: string | null };
+  | { what: 'entries'; of: ThreadOf; lines: ThreadEntry[]; earlier: string | null; later?: string | null };
 
-/** What list returns. entries: oldest first; earlier is the id to list before for more. */
+/**
+ * What list returns. entries: oldest first; earlier is the id to list before for more, later (those around an
+ * entry) the one to list around for what comes after.
+ */
 export function composeRouterList(input: RouterListInput): string {
   if (input.what === 'decisions')
     return input.lines.length ? input.lines.map(routerDecisionLine).join('\n') : 'No Decisions yet.';
   if (!input.lines.length) return 'No entries.';
-  const lines = [THREAD_KEY, ...input.lines.map(threadEntry)];
-  if (input.earlier !== null) lines.push(`More before these: list with before "${input.earlier}".`);
+  const { of, earlier, later } = input;
+  const lines = [threadKey(of), ...input.lines.map(threadEntry)];
+  const there = of.coordinator ? `, coordinator "${of.coordinator.id}"` : '';
+  if (earlier !== null) lines.push(`More before these: list with before "${earlier}"${there}.`);
+  if (later) lines.push(`More after these: list with around "${later}"${there}.`);
   return lines.join('\n');
 }
 

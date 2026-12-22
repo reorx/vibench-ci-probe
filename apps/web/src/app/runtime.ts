@@ -11,6 +11,7 @@ import { VersionGate } from '@/lib/connection/version-gate.ts';
 import type { WebAuthn } from '@/lib/passkey.ts';
 import { followNotice, type NoticeMessage } from '@/lib/notice-intent.ts';
 import { createPushClient, type NoticeMarks } from '@/lib/push-client.ts';
+import { createAnnotationDrafts } from '@/lib/coordinator-annotations.ts';
 import { createAnswerStore } from '@/lib/coordinator-answer-draft.ts';
 import { createPermissionAsksStore } from '@/lib/permissions.ts';
 import { clearQuestionDrafts } from '@/lib/question-draft.ts';
@@ -125,6 +126,9 @@ export const coordinatorDrafts = createKeptDraftStore(drafts);
 
 /** The answer panel's drafts, in this tab's storage, and the submissions on their way. */
 export const answerDrafts = createAnswerStore(tabStorage);
+
+/** Annotations on Artifacts not sent yet, in this browser's storage by host. */
+export const annotationDrafts = createAnnotationDrafts(localStorageOf);
 
 /** Per-device macOS permission waiting state; outlives remounts across breakpoints/steps (R9). */
 export const permissionAsks = createPermissionAsksStore();
@@ -261,6 +265,7 @@ export function startRuntime(mode: RuntimeMode = { kind: 'local' }): void {
   }
   sync.deck.setHost(mode.kind === 'hosted' ? 'host:' + mode.hostId : 'local');
   dock.start(mode.kind === 'hosted' ? `host:${mode.hostId}` : 'local');
+  annotationDrafts.start(mode.kind === 'hosted' ? `host:${mode.hostId}` : 'local');
   const connection = mode.kind === 'hosted' ? mode.connection : undefined;
   if (mode.kind === 'hosted') {
     transport = mode.connection;
@@ -354,6 +359,7 @@ export function forgetHost(): void {
   queryClient.getMutationCache().clear();
   drafts.clear();
   coordinatorDrafts.clear();
+  annotationDrafts.clear();
   dock.clear();
   clearQuestionDrafts(tabStorage());
   answerDrafts.clearAll();

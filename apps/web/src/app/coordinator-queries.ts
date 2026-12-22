@@ -64,6 +64,14 @@ function useCatchUp(active = true): void {
   );
 }
 
+/** What was sent of one Artifact version (`A3-2`), for the viewer; undefined: no version that can be annotated. */
+export function useSentAnnotations(id: string, artifact: string | undefined) {
+  return useQuery({
+    queryKey: queryKeys.coordinatorAnnotations(id, artifact),
+    queryFn: artifact === undefined ? skipToken : () => api.listCoordinatorAnnotations(id, artifact),
+  });
+}
+
 /** A page back on what it read before reads it again: it may have changed while nobody watched. */
 function readAgain(held: boolean, read: () => Promise<void>): void {
   if (held) read().catch((error: unknown) => console.warn('could not read the Coordinator again', error));

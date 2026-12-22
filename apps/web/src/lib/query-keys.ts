@@ -92,6 +92,10 @@ export const queryKeys = {
   setupGuide: ['setup-guide'] as const,
   /** One agent of the guide's second step, on the Server's device. */
   guideAgent: (deviceId: string, agent: string) => ['guide-agent', deviceId, agent] as const,
+  /** One agent on a device, on the model page. Under `agents`, as the pickers' reads: what makes those old makes this old. */
+  deviceAgent: (deviceId: string, agent: string) => ['agents', deviceId, null, agent] as const,
+  /** The versions of a device's agents and their updates, on the model page. Under `agents` as well: an agent checked again may have another. */
+  agentVersions: (deviceId: string) => ['agents', deviceId, 'versions'] as const,
   /** What a Coordinator on the device would run on, before there is a project. Never pushed. */
   devicePreference: (deviceId: string) => ['device-preference', deviceId] as const,
   activities: (issueId: string) => ['activities', issueId] as const,
@@ -124,6 +128,11 @@ export const queryKeys = {
   fileText: (issueId: string, fileId: string) => ['file-text', issueId, fileId] as const,
   /** The start of a Coordinator's stored text file (an Artifact, an attachment). It never changes. */
   coordinatorFileText: (id: string, fileId: string) => ['coordinator-file-text', id, fileId] as const,
+  /** What the user's messages said of passages of one Artifact version (`A3-2`); without it, of every version. */
+  coordinatorAnnotations: (id: string, artifact?: string) =>
+    artifact === undefined ? (['coordinator-annotations', id] as const) : (['coordinator-annotations', id, artifact] as const),
+  /** An Artifact's page with the files it brought written in, by the file's id. Its files never change. */
+  bundlePage: (fileId: string) => ['bundle-page', fileId] as const,
   /** How a file not stored when submitted stands on its device now. */
   fileState: (issueId: string, fileId: string) => ['file-state', issueId, fileId] as const,
   /** One version with its text, by its number. The text never changes. */

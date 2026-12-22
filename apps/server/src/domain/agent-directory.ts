@@ -11,6 +11,14 @@ interface Cached {
   inspection: AgentInspection;
   checkedAt: string;
 }
+type Catalog = ReturnType<NonNullable<CoordinatorsHost['agentCatalog']>>;
+/** The models and their efforts, or false when the Agent cannot be used as it is. */
+function modelsOf({ installed, authenticated, error, models }: AgentInspection): Catalog[AgentId] {
+  if (!installed || !authenticated || error) return false;
+  return Object.fromEntries(models.map(({ id, efforts }) => [id, efforts]));
+}
+const sameModels = (a: AgentInspection, b: AgentInspection) =>
+  JSON.stringify(modelsOf(a)) === JSON.stringify(modelsOf(b));
 const OFFLINE: ProtocolError = { code: 'dispatcher_offline', message: 'Dispatcher 不在线' };
 
 export class AgentDirectory {
@@ -24,6 +32,11 @@ export class AgentDirectory {
   private readonly now: () => Date;
   private readonly logger: Logger;
   private readonly credentials?: ClaudeApiCredentialsService;
+  /**
+   * An answer whose usable models or efforts differ from the last one's, or the first since the Server started
+   * (for an API key, since the device's hello). Whatever asked for the check. Called once the answer is kept.
+   */
+  onCatalogChange?: (deviceId: string, agent: AgentId) => void;
   constructor(
     gateway: DispatcherGateway,
     devices: DeviceService,
@@ -70,24 +83,25 @@ export class AgentDirectory {
     return this.answers.get(`${deviceId}:${agent}`);
   }
   /** Missing answers are unknown per Agent, even when another Agent on the device has answered. */
-  agentCatalog(
-    deviceId: string,
-    userId?: string,
-    provider?: ClaudeProvider | null,
-  ): ReturnType<NonNullable<CoordinatorsHost['agentCatalog']>> {
-    const catalog: ReturnType<NonNullable<CoordinatorsHost['agentCatalog']>> = {};
+  agentCatalog(deviceId: string, userId?: string, provider?: ClaudeProvider | null): Catalog {
+    const catalog: Catalog = {};
     for (const { agent } of this.registry.list()) {
       const answer =
         agent === 'claude' && provider === 'api'
           ? this.cache.get(`${deviceId}:claude:api:${userId ?? ''}`)?.inspection
           : this.lastAnswer(deviceId, agent);
-      if (!answer) continue;
-      catalog[agent] =
-        answer.installed && answer.authenticated && !answer.error
-          ? Object.fromEntries(answer.models.map(({ id, efforts }) => [id, efforts]))
-          : false;
+      if (answer) catalog[agent] = modelsOf(answer);
     }
     return catalog;
+  }
+  /**
+   * After the Agent on the device was updated: every list of its models for this user, asked again. A check that
+   * began before may have run the old command line, so it is waited for and not joined.
+   */
+  async recheck(deviceId: string, agent: AgentId, userId: string): Promise<void> {
+    const begun = [...this.pending].filter(([key]) => `${key}:`.startsWith(`${deviceId}:${agent}:`));
+    await Promise.allSettled(begun.map(([, check]) => check));
+    await this.list(deviceId, true, undefined, agent, { userId, everyProvider: true });
   }
   apiReadiness(deviceId: string, userId?: string | null): ProtocolError | undefined {
     return claudeApiReadiness(this.gateway, deviceId, this.credentials, userId);
@@ -194,12 +208,14 @@ export class AgentDirectory {
           this.logger.warn('agent check failed', { deviceId, agent, ...result.error });
           throw result.error;
         }
+        const last = apiUserId === undefined ? this.answers.get(key) : this.cache.get(key)?.inspection;
         const cached = { inspection: result.payload, checkedAt: this.now().toISOString() };
         this.cache.set(key, cached);
         if (apiUserId === undefined) {
           this.answers.set(key, result.payload);
           this.devices.recordAgent(deviceId, result.payload, cached.checkedAt);
         }
+        if (!last || !sameModels(last, result.payload)) this.onCatalogChange?.(deviceId, agent);
         return cached;
       })
       .finally(() => {

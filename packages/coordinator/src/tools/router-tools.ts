@@ -1,17 +1,15 @@
 import { parseArtifactId, withArtifactIds } from '../components/artifacts.ts';
-import { ENTRY_ID, entryId, entrySeq, isEntryId } from '../entry-id.ts';
+import { ENTRY_ID, isEntryId } from '../entry-id.ts';
 import { boardStatus, listBoard, boardRecord } from '../board.ts';
 import { readOverview } from '../components/overview-card.ts';
 import { latestRecap } from '../components/recap.ts';
 import { readToolText } from '@vibench/prompts';
-import type { WorkerRow } from '../schema.ts';
-import { ne } from 'drizzle-orm';
-import { and, desc, eq, lt } from 'drizzle-orm';
 import {
   composeDecisionRecorded,
   composeRouterList,
   composeStatusWritten,
   isBlank,
+  LIST_ERRORS,
   reminderCancelledText,
   reminderSetText,
   reminderTextError,
@@ -30,14 +28,14 @@ import {
 } from '../components/decisions.ts';
 import { REMINDER_ID, reminderId, reminderRow } from '../components/reminders.ts';
 import { writeStatus } from '../components/status.ts';
-import { entryLine } from '../composer/batch.ts';
 import { type Composed, composeDecisionRecord, composeEntryRecord, decisionLine } from '../composer/tools.ts';
 import { type Ctx, coordinatorRow } from '../context.ts';
 import type { Tx } from '../host.ts';
-import { type CoordinatorRow, crdEntries, type EntryRow } from '../schema.ts';
+import type { CoordinatorRow } from '../schema.ts';
 import { insertReminder, settleReminder } from '../store.ts';
 import { reject, type ToolDef } from './table.ts';
-import { hiddenFromRouter, visibleToRouter } from '../entries.ts';
+import type { ThreadReader } from '../entries.ts';
+import { listEntries, outputOf, type Place, placeOf, readableEntry, recordOf, searchTool } from './thread-tools.ts';
 
 // The Router's Status, Decision and reading tools (phase 5), plus its reminder tools (10b).
 
@@ -53,46 +51,30 @@ const recordLink = z
 const LIST_DEFAULT = 20;
 const LIST_MAX = 100;
 
-function isReminderEntry(entry: EntryRow): boolean {
-  if (entry.kind === 'system.event') return entry.content.event === 'reminder_due';
-  return (
-    entry.kind === 'router.call' &&
-    (entry.content.tool === 'set_reminder' ||
-      entry.content.tool === 'cancel_reminder' ||
-      entry.links.some((id) => REMINDER_ID.test(id)))
-  );
+/** What of another Coordinator can be read: not its Workers, reminders and saved cards. */
+const SHARED_RECORD = /^(?:E:|[TDQFA])[1-9]/;
+
+interface Reading {
+  /** null: a Worker that reads no entries. */
+  reader: ThreadReader | null;
+  allNotes: boolean;
 }
 
-/** One entry (E:129) or Decision (D12), composed for the Router; undefined when there is none. */
-function readRecord(
-  ctx: Ctx,
-  tx: Tx,
-  coordinatorId: string,
-  id: string,
-  worker: WorkerRow | null,
-  allNotes: boolean,
-): Composed | undefined {
-  if (id === '/overview') return worker ? undefined : readOverview(tx, coordinatorId);
-  if (id === '/recap') return worker ? undefined : latestRecap(tx, coordinatorId);
-  const seq = entrySeq(id);
-  const limit = worker ? Infinity : ctx.limits.truncate;
-  if (seq === undefined && !/^D[1-9]\d*$/.test(id)) return boardRecord(ctx, tx, coordinatorId, id, limit, allNotes);
-  if (seq === undefined) {
-    const decision = decisionRow(tx, coordinatorId, Number(id.slice(1)));
-    return decision && composeDecisionRecord(tx, decision, limit);
+/** One entry (E:129), Decision (D12) or other record, composed for the reader; undefined when there is none. */
+function readRecord(ctx: Ctx, tx: Tx, place: Place, id: string, { reader, allNotes }: Reading): Composed | undefined {
+  const coordinatorId = place.coordinator.id;
+  if (place.of.coordinator && !SHARED_RECORD.test(id)) return undefined;
+  if (id === '/overview') return reader === 'router' ? readOverview(tx, coordinatorId) : undefined;
+  if (id === '/recap') return reader === 'router' ? latestRecap(tx, coordinatorId) : undefined;
+  if (REMINDER_ID.test(id) && reader !== 'router') return undefined;
+  const limit = reader === 'router' ? ctx.limits.truncate : Infinity;
+  if (isEntryId(id)) {
+    const entry = reader ? readableEntry(tx, place, id) : undefined;
+    return entry && composeEntryRecord(tx, entry, limit, reader === 'router' ? 'router' : 'worker');
   }
-  const entry = tx
-    .select()
-    .from(crdEntries)
-    .where(and(eq(crdEntries.coordinatorId, coordinatorId), eq(crdEntries.seq, seq)))
-    .get();
-  // The words said in a Worker's session and the turns only they caused: no such entry for the tools.
-  return entry &&
-    entry.kind !== 'worker.call' &&
-    !hiddenFromRouter(entry) &&
-    (!worker || (worker.fullContext && !isReminderEntry(entry)))
-    ? composeEntryRecord(tx, entry, limit, worker ? 'worker' : 'router')
-    : undefined;
+  if (!/^D[1-9]\d*$/.test(id)) return boardRecord(ctx, tx, coordinatorId, id, limit, allNotes);
+  const decision = decisionRow(tx, coordinatorId, Number(id.slice(1)));
+  return decision && composeDecisionRecord(tx, decision, limit);
 }
 
 function coordinatorOf(tx: Tx, coordinatorId: string): CoordinatorRow {
@@ -103,6 +85,7 @@ function coordinatorOf(tx: Tx, coordinatorId: string): CoordinatorRow {
 
 export function routerTools(ctx: Ctx, worker = false, fullContext = false): ToolDef[] {
   const words = readToolText(worker, fullContext);
+  const reader: ThreadReader | null = !worker ? 'router' : fullContext ? 'advisor' : null;
   const statusArgs = z.object({
     goal: describe(z.string().min(1), 'write_status', 'goal').optional(),
     summary: describe(z.string().min(1), 'write_status', 'summary').optional(),
@@ -174,22 +157,32 @@ export function routerTools(ctx: Ctx, worker = false, fullContext = false): Tool
     },
   };
 
-  const listArgs = z.object({
+  const entry = z.string().regex(ENTRY_ID).refine(isEntryId);
+  const boardArgs = z.object({
     what: z
-      .enum(
-        worker
-          ? ['tasks', 'flags', 'workers', 'decisions', 'questions', 'artifacts']
-          : ['tasks', 'flags', 'workers', 'decisions', 'questions', 'artifacts', 'reminders', 'entries'],
-      )
+      .enum([
+        ...(['tasks', 'flags', 'workers', 'decisions', 'questions', 'artifacts'] as const),
+        ...(worker ? [] : (['reminders'] as const)),
+        ...(reader ? (['entries'] as const) : []),
+      ])
       .describe(words.what),
     archived: z.boolean().optional().describe(words.archived),
-    before: describe(z.string().regex(ENTRY_ID).refine(isEntryId), 'list', 'before').optional(),
-    limit: describe(z.number().int().min(1).max(LIST_MAX), 'list', 'limit').optional(),
   });
+  const listArgs = boardArgs
+    .extend({
+      before: describe(entry, 'list', 'before').optional(),
+      around: describe(entry, 'list', 'around').optional(),
+      limit: describe(z.number().int().min(1).max(LIST_MAX), 'list', 'limit').optional(),
+      coordinator: describe(z.string().min(1), 'list', 'coordinator').optional(),
+    })
+    .refine((args) => args.what === 'entries' || (args.around === undefined && args.coordinator === undefined), {
+      message: LIST_ERRORS.only,
+    })
+    .refine((args) => args.before === undefined || args.around === undefined, { message: LIST_ERRORS.both });
   const listTool: ToolDef<z.infer<typeof listArgs>> = {
     name: 'list',
     description: words.list,
-    args: worker ? listArgs.omit({ before: true, limit: true }) : listArgs,
+    args: reader ? listArgs : boardArgs,
     sideEffect: false,
     handler(tx, context, args) {
       const coordinatorId = context.caller.coordinatorId;
@@ -201,48 +194,31 @@ export function routerTools(ctx: Ctx, worker = false, fullContext = false): Tool
         };
       }
       if (args.what !== 'entries') return listBoard(ctx, tx, coordinatorId, args.what, args.archived);
-      // Before the given id, and in any case before this call: the call being made is not listed.
-      const before = Math.min(entrySeq(args.before ?? '') ?? Number.POSITIVE_INFINITY, context.seq);
-      const where = and(
-        eq(crdEntries.coordinatorId, coordinatorId),
-        lt(crdEntries.seq, before),
-        ne(crdEntries.kind, 'worker.call'),
-        visibleToRouter(),
-      );
-      const rows = tx
-        .select()
-        .from(crdEntries)
-        .where(where)
-        .orderBy(desc(crdEntries.seq))
-        .limit((args.limit ?? LIST_DEFAULT) + 1)
-        .all();
-      const shown = rows.slice(0, args.limit ?? LIST_DEFAULT).reverse();
-      const earlier = rows.length > shown.length && shown[0] ? entryId(shown[0].seq) : null;
-      return {
-        text: composeRouterList({ what: 'entries', lines: shown.map((entry) => entryLine(tx, entry)), earlier }),
-        links: shown.map((entry) => entryId(entry.seq)),
-      };
+      const place = placeOf(tx, context, reader!, args.coordinator);
+      return outputOf(place, listEntries(tx, place, { ...args, limit: args.limit ?? LIST_DEFAULT }));
     },
   };
 
-  const readArgs = z.object({
+  const recordArgs = z.object({
     id: z.string().min(1).describe(words.id),
     notes: z.literal('all').optional().describe(taskNoteReadOption),
   });
+  const readArgs = recordArgs.extend({ coordinator: z.string().min(1).optional().describe(words.coordinator) });
   const readTool: ToolDef<z.infer<typeof readArgs>> = {
     name: 'read',
     description: words.read,
-    args: readArgs,
+    args: reader ? readArgs : recordArgs,
     sideEffect: false,
     handler(tx, context, args) {
-      if (worker && REMINDER_ID.test(args.id)) reject({ kind: 'not_found', ids: [args.id] });
-      const record = readRecord(ctx, tx, context.caller.coordinatorId, args.id, context.worker, args.notes === 'all');
+      const place = placeOf(tx, context, reader ?? 'advisor', reader ? args.coordinator : undefined);
+      const record = readRecord(ctx, tx, place, args.id, { reader, allNotes: args.notes === 'all' });
       if (!record) reject({ kind: 'not_found', ids: [args.id] });
-      return { text: record.text, links: record.ids };
+      return outputOf(place, recordOf(place, record));
     },
   };
 
   const tools = [writeStatusTool, recordDecisionTool, readStatusTool, listTool, readTool] as ToolDef[];
+  if (reader) tools.push(searchTool(ctx, reader) as ToolDef);
   if (worker) return tools;
 
   const setReminderArgs = z.object({

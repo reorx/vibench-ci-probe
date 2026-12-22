@@ -8,7 +8,8 @@ import { seam } from './support/world.ts';
 // Any jumps of time, very long ones too (kb/plans/coordinator/clocks-and-recovery.md「测试与验证」, the last
 // property; B5): in each round every clock makes at most one record about each thing, and the next one about
 // the same thing is never sooner than one threshold after it. Rounds on every tick (clockEveryMs 0); the
-// Router answers everything with nothing. One world, a new story each run (the last one's ended).
+// Router answers everything with nothing. A new story each run, two to a world (the first one's ended when the
+// second begins): twenty in one test came near its five seconds on a slow machine.
 
 const HOUR = 60 * MIN;
 const DAY = 24 * HOUR;
@@ -56,7 +57,8 @@ const count = (records: ClockRecord[]) => {
 };
 
 describe('the clocks over any jumps of time', () => {
-  it('at most one record about each thing a round; the next about it a threshold later at the soonest', async () => {
+  const pairs = [0, 2, 4, 6, 8, 10, 12, 14, 16, 18];
+  it.each(pairs)('%i: at most one record about each thing a round; the next about it a threshold later at the soonest', async (from) => {
     const router = new ScriptedRouter();
     const w = await seam(LIMITS, router);
     await fc.assert(
@@ -94,7 +96,8 @@ describe('the clocks over any jumps of time', () => {
           if (w.runner.of('stop', sessionId).length) w.device.emit(sessionId, claude.ended('stopped'));
         await w.settle();
       }),
-      { numRuns: runs(20) },
+      // A path of one number starts at that story of the seed's.
+      { numRuns: runs(2), path: String(from) },
     );
   });
 });

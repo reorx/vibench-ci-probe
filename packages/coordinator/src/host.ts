@@ -63,6 +63,9 @@ export interface CoordinatorsHost {
   deviceHome?(deviceId: string): string | undefined;
   /** Bytes an Artifact may have at most (default 16 MiB, as an attachment). */
   artifactMaxBytes?: number;
+  /** Both limits include the main file. */
+  artifactBundleMaxBytes?: number;
+  artifactBundleMaxFiles?: number;
   /** How long submit_artifact waits for the file at most (default 30 s). */
   artifactReadMs?: number;
   /** Paths taken from one reply at most (default 20). */
@@ -138,6 +141,8 @@ export const DEFAULTS = {
   batchLimit: 200,
   artifactMaxBytes: 16 * 1024 * 1024,
   artifactReadMs: 30_000,
+  artifactBundleMaxBytes: 16 * 1024 * 1024,
+  artifactBundleMaxFiles: 50,
   mentionLimit: 20,
   attachmentRetryMs: 10_000,
   replyFilesWaitMs: 3000,

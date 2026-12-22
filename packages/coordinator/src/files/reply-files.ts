@@ -1,6 +1,13 @@
 import { and, asc, desc, eq, isNull, lt } from 'drizzle-orm';
 import { type Ctx, coordinatorRow } from '../context.ts';
-import { crdArtifacts, crdCoordinators, crdEntries, crdWorkerSessions, type EntryRow } from '../schema.ts';
+import {
+  crdArtifactFiles,
+  crdArtifacts,
+  crdCoordinators,
+  crdEntries,
+  crdWorkerSessions,
+  type EntryRow,
+} from '../schema.ts';
 import type { NewEntry } from '../store.ts';
 import { recordReplyFiles } from '../store.ts';
 import { baseName } from './paths.ts';
@@ -124,18 +131,32 @@ async function lookUp(ctx: Ctx, coordinatorId: string, seq: number): Promise<voi
         path: crdArtifacts.path,
         name: crdArtifacts.name,
         size: crdArtifacts.size,
+        memberName: crdArtifactFiles.name,
+        memberSize: crdArtifactFiles.size,
       })
       .from(crdArtifacts)
+      .leftJoin(
+        crdArtifactFiles,
+        and(
+          eq(crdArtifactFiles.coordinatorId, crdArtifacts.coordinatorId),
+          eq(crdArtifactFiles.n, crdArtifacts.n),
+          eq(crdArtifactFiles.version, crdArtifacts.version),
+        ),
+      )
       .where(and(eq(crdArtifacts.coordinatorId, coordinatorId), lt(crdArtifacts.entry, seq)))
       .orderBy(desc(crdArtifacts.entry))
       .all();
+    // A bundled document has been submitted, but is not a standalone Artifact for the reply link.
+    const submitted = artifacts.flatMap((a) =>
+      a.memberName === null || a.memberSize === null ? [a] : [a, { name: a.memberName, size: a.memberSize }],
+    );
     const files = found.map((file) => {
       const prior = artifacts.find((a) => a.path === file.path);
       return {
         path: file.path,
         artifact: prior?.n ?? null,
         artifactVersion: prior ? (prior.version ?? 1) : null,
-        unsubmitted: isUnsubmitted(file, start, artifacts),
+        unsubmitted: isUnsubmitted(file, start, submitted),
       };
     });
     recordReplyFiles(tx, coordinatorId, seq, files, at);

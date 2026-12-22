@@ -30,8 +30,8 @@ type Surface =
   | 'recap'
   /** The 「命令」 menu over the input. */
   | 'commands'
-  /** 「我的消息」, from the title menu. */
-  | 'mine'
+  /** 「搜索消息」, from the title menu or the tag back to its results. */
+  | 'search'
   | 'issue';
 interface EntryState {
   fromHome?: boolean;
@@ -259,7 +259,7 @@ export function useMobileWork(
               item !== 'record' &&
               item !== 'recap' &&
               item !== 'commands' &&
-              item !== 'mine' &&
+              item !== 'search' &&
               item !== 'issue',
           ) ?? direct,
         layers,

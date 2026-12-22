@@ -37,7 +37,7 @@
 | `src/session-manager.ts` | 本地 runner 的会话调用（`session.start` 等，名字是设备内部的，定义在 `@vibench/sessions`），把驱动的事件翻译成会话事件。只依赖 `src/agents/interface.ts` 的接口。 |
 | `src/session-store.ts`、`local-runner.ts`、`device-sessions.ts` | 设备自己运行的会话（`sessions.*`）：设备库 `<state_dir>/sessions.sqlite` 的打开、迁移、坏库挪开；本地 runner（唯一的 `SessionManager`，`as_runs`）；会话包和设备侧同步接到连接上。启动顺序和写库失败（D22）见实现说明「设备自己运行的会话（v27）」。 |
 | `src/privacy.ts` | macOS 隐私授权（TCC）的探测和打开 Agent 的期限。 |
-| `src/agents/` | `interface.ts`（Driver 接口）、`registry.ts`（按 Agent ID 选 Driver；会话快照由 Server 传入，不从进程环境替代用户选择）、`environment.ts`（Agent 和 git 进程的环境）、`mcp.ts`（会话的 MCP 服务：允许的主机、NO_PROXY 的主机、凭据变量的检查）、`mcp-relay.ts`（MCP 中继：Server 连不上时扣住会话的 MCP 调用）、`stdio-rpc.ts`（Codex 和 agy 共用的 stdio JSON-RPC 与进程的起停）。 |
+| `src/agents/` | `interface.ts`（Driver 接口）、`registry.ts`（按 Agent ID 选 Driver；会话快照由 Server 传入，不从进程环境替代用户选择）、`environment.ts`（Agent 和 git 进程的环境）、`mcp.ts`（会话的 MCP 服务：允许的主机、NO_PROXY 的主机、凭据变量的检查）、`mcp-relay.ts`（MCP 中继：Server 连不上时扣住会话的 MCP 调用）、`stdio-rpc.ts`（Codex 和 agy 共用的 stdio JSON-RPC 与进程的起停）、`maintenance.ts` 和 `releases.ts`（三家共用的版本检查与更新）、`run-command.ts`（跑一条命令到结束）、`process-group.ts`（按组结束进程）。 |
 | `src/agents/claude/` | `sdk-driver.ts` 是唯一引用 Agent SDK 的模块；`process.ts`、`guard.ts`、`proxy.ts` 管进程组、halt 门禁和代理；`runtime.ts` 翻译 `claudeRuntime`；`transcript.ts` 算会话记录的位置。 |
 | `src/agents/codex/` | `driver.ts`、`handshake.ts`、`contracts.ts`、`transport.ts`，见下面「Codex」。 |
 | `src/agents/agy/` | `driver.ts`、`handshake.ts`、`process.ts`、`turns.ts`、`updates.ts`、`models.ts`、`inspect.ts`，见下面「agy」。 |
@@ -57,7 +57,7 @@
 - **守卫是默认拒绝**：根目录解析成正式目录 `~/.vibench` 时，只有已安装的服务（二进制就是 `<根目录>/bin/vibench-dispatcher`）能启动，其余在写任何东西之前以 1 退出，标准错误是 `ERROR refusing to use … as the Vibench home …`。新写的开发脚本被拦就是忘了设 `VIBENCH_HOME`。
 - **两个 Dispatcher 不能共用一个 `state_dir`**：设备库 `sessions.sqlite` 一个目录一个库，启动时各自按登记结束对方的进程组、各自补 `lost`。默认目录带着 Server 的主机和端口，就是因为本机 dev 和 live 的 Dispatcher id 相同（都是 `dsp_<主机名>`）。改了 `server_url` 的主机或端口就换了一个新目录、新设备库，Server 会把这台设备上的会话记成「设备上的记录丢了」：改之前先把 `sessions.sqlite*` 挪过去（`kb/docs/multi-device.md`）。
 - **测试不写真实位置**：配对、密钥、安装的测试用临时 HOME、临时根目录和假的 launchctl。worktree 的测试在系统临时目录里用真实 git 建仓库，不在真实项目、`~/.vibench.dev/worktrees` 或 `~/.vibench/worktrees` 下建：dev 和 live 的 Dispatcher 在用它们。
-- **Bun 的 WebSocket 客户端**：`pong` 事件存在但不在类型里；升级请求得到任何非 101 的 HTTP 响应（包括 401）时只能看到关闭码 1002，看不到状态码。所以 Server 对密钥错误改为接受升级后以 4401 关闭。
+- **Bun 的 WebSocket 客户端**：`pong` 事件存在但不在类型里；升级请求得到任何非 101 的 HTTP 响应（包括 401）时只能看到关闭码 1006、原因是空的（Bun 1.4.4 之前是 1002），看不到状态码，「Expected 101 status code」只在 `error` 事件里。所以 Server 对密钥错误改为接受升级后以 4401 关闭。
 - **Bun 1.4 的 `toMatchObject` 带 `expect.any()` 这类非对称匹配器时，会把匹配器写回被比较的对象**：断言之后再读那个字段，读到的是匹配器（序列化成 `{}`）。之后还要用的值先取出来再断言，或者用 `toEqual(expect.objectContaining(...))`，它不改对象。
 - **测试里不要留下没有 await 的 `expect(promise).rejects`**。对一个还没结束的 promise 这样写会卡住事件循环，同时进行中的 WebSocket 会把收到的关闭码报成 1006。要等 `run()` 失败时，先 `await` 拿到错误再断言。
 - **测试里不要给 `process.env` 设 `HTTP(S)_PROXY` 这类代理变量**：Bun 的 `fetch` 在同一进程里会继续用它们，`finally` 里还原了也一样，后面跑的测试连本机假 Server 都报 ConnectionRefused。要测继承来的代理被清掉，直接调用 `claudeEnvironment(proxy, 继承的环境)` 断言。
@@ -71,6 +71,7 @@
 
 - **Claude 代理和 halt**：所有 Claude 进程（含 inspect、版本查询）必须经过 `agents/claude/process.ts`，每次 query 和输入检查共享 `ClaudeGuard`。不要绕过 `claudeEnvironment` 的代理覆盖，不把 halt 降级成普通 interrupt：halt 必须结束空闲进程和工具进程组。停止意图先落盘，`halted` 不得被同时发生的 shutdown/stop 覆盖。代理只从 `Config.claudeProxy` 取（缺省值 `none` 只在 `loadConfig` 里给），新加用到代理的地方不自己兜底。配置与恢复规则见 `kb/docs/claude-safety.md`。
 - **Agent 和 git 进程的环境（v9）**：启动 claude、codex 进程（会话和探测都算）一律用 `src/agents/environment.ts` 的 `agentEnvironment(env)`，不直接用 `process.env`：它去掉继承来的全部 `VIBENCH_*`（其中的 `VIBENCH_DISPATCHER_TOKEN` 能推出任何会话的 CLI 凭据），再加本地 runner 为本次打开生成的 env。Dispatcher 自己跑的 git 也用它（git 会运行仓库里 Agent 能改的 hook 和 `core.fsmonitor`），新加运行 git 的地方走 `src/git.ts`。去掉是按前缀，所以 Dispatcher 新加的配置环境变量必须以 `VIBENCH_` 开头。env 里有会话的凭据：不把 payload 或进程环境写进日志，测试读子进程环境时只取要断言的变量。（「会话的环境变量与 Claude 运行方式」）
+- **Agent 的版本与更新（v47）**：更新只运行各家自己的 `update`。测试一律用替身命令行，对真实命令行运行 `update` 会同时影响 dev、live 和用户的终端，先问用户。断线不结束更新，停机才结束（实现说明「Agent 的版本与更新（v47）」）。
 - **Claude 运行方式（v11）**由 `runtime.ts` 翻译。SDK 的 `settings` 只有最后一个生效。运行方式的键、认证覆盖和代理 env 合成一个对象，代理 env 在最后。进程环境的增删在 `claudeEnvironment` 之前做，删用 `delete`。
 - **Claude 认证（v25）**由 `auth.ts` 处理。启动、恢复和探测走相同的认证覆盖与暂停门禁。每次 API 调用的 helper 只引用本次启动的私有凭证文件。启动失败、取消和退出均清理该文件，重启在连接前回收残留目录。帧诊断、SDK 事件和错误不得带 Key。见 `kb/docs/claude-safety.md`。
 - **隐私授权与期限**：主线程不碰受保护的位置（iCloud 云盘、桌面、文稿、下载、`~/Library/CloudStorage`、`/Volumes`），授权框没人点时那里的 `open()` 一直不返回。新加碰用户路径的同步调用（`statSync` 之类）之前，先想它会不会落在那里；会的话照 `privacy.ts` 先起子进程探测。只读的 git 查询用 `gitQuery`（有时限、不取可选锁），改仓库的用不限时的 `git`：杀到一半会留下半个 worktree 或锁文件。没归类的异常只发 `internal_error` 和 `message`，堆栈进日志，不进 `detail`。（「隐私授权与期限」）

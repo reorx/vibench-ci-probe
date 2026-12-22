@@ -1,4 +1,4 @@
-import { artifactByFile } from './components/artifacts.ts';
+import { artifactByFile, artifactFileId } from './components/artifacts.ts';
 import { questionRow, questions } from './components/questions.ts';
 import {
   readTasks,
@@ -13,6 +13,7 @@ import {
   readBlocks,
   tasksWithNotes,
   workerMessage,
+  readArtifactAnnotations,
   readArtifacts,
   entryFiles,
   readReplyFile,
@@ -24,6 +25,7 @@ import { resolveCaller, type CallerPath } from './tools/caller.ts';
 import { preferenceTools } from './tools/preference-tools.ts';
 import {
   changePreference,
+  followCatalog,
   inspectPreference,
   previewPreference,
   startPreference,
@@ -34,7 +36,13 @@ export { previewModels } from './preference/runtime.ts';
 export { ROUTER_AGENTS } from './preference/router-agents.ts';
 import { toolsFor } from './tools/table.ts';
 import { coordinatorRow } from './context.ts';
-import { workerMessageTool, notifyRouterTool, workerNoteTool, workTools } from './tools/work-tools.ts';
+import {
+  proposeQuestionsTool,
+  workerMessageTool,
+  notifyRouterTool,
+  workerNoteTool,
+  workTools,
+} from './tools/work-tools.ts';
 import { artifactTool } from './tools/artifact-tool.ts';
 import { scheduleDeliveries } from './control/attachments.ts';
 import { scheduleReplyFiles } from './files/reply-files.ts';
@@ -121,6 +129,14 @@ import type {
   RouterSwitched,
   SwitchReason,
 } from './types.ts';
+import {
+  type SearchInput,
+  type SearchResult,
+  type SearchStart,
+  type SearchViewer,
+  searchHistory,
+  searchThread,
+} from './search.ts';
 import { routerTools } from './tools/router-tools.ts';
 import { overviewTools } from './tools/overview-tools.ts';
 import { overviewCard } from './components/overview-card.ts';
@@ -179,6 +195,16 @@ export {
 export type { BatchView, StatusRead, ThreadPage } from './reads.ts';
 export type { NoticeCheck, PurgedNotice } from './notices.ts';
 export { THREAD_PAGE } from './reads.ts';
+export {
+  SEARCHED_CALLS,
+  type SearchHit,
+  type SearchInput,
+  type SearchResult,
+  type SearchScope,
+  type SearchStart,
+  type SearchViewer,
+  UNSEARCHED_CALLS,
+} from './search.ts';
 export { markArtifactsCleared } from './store.ts';
 export * from './schema.ts';
 export { ToolRejection, toolJsonSchema } from './tools/table.ts';
@@ -230,6 +256,11 @@ export interface Coordinators {
     catalog: AgentCatalog,
   ): ReturnType<typeof previewPreference>;
   reloadPreference(id: string): Promise<string[]>;
+  /**
+   * The device's models changed: the open Coordinator's words resolved again, with a models_changed record.
+   * Both empty: nothing changed, nothing written. The host calls it for each open one of the device.
+   */
+  followCatalog(id: string, catalog: AgentCatalog): ReturnType<typeof followCatalog>;
   create(input: CreateInput, scope?: CoordinatorTransaction): string;
   question(id: string, n: number): ReturnType<typeof questionRow>;
   questions(id: string): ReturnType<typeof questions>;
@@ -250,8 +281,18 @@ export interface Coordinators {
   recap(id: string): ReturnType<typeof recapChoices>;
   threadState(id: string): ReturnType<typeof threadState>;
   threadPage(id: string, page?: ThreadPage): ReturnType<typeof readThreadPage>;
+  /**
+   * The words of one Coordinator's Thread, in one of three scopes, newest first (src/search.ts). A RangeError for
+   * a query, a cursor or a limit that is none. For the viewer 'user' also what the Workers wrote in their sessions;
+   * for an Agent never, nor what is hidden from it. start: the entry the host began with words of its own, of which
+   * only the user's are searched.
+   */
+  search(id: string, input: SearchInput, viewer: SearchViewer, start?: SearchStart): SearchResult;
   blockPlacement(id: string, n: number): ReturnType<typeof blockPlacement>;
+  artifactFileId(id: string, key: string, path: string): string | undefined;
   artifactByFile(id: string, fileId: string): ReturnType<typeof artifactByFile>;
+  /** Visible annotations in message order, undefined for an unknown version. */
+  artifactAnnotations(id: string, key: string): ReturnType<typeof readArtifactAnnotations>;
   /** Every version in submission order. */
   artifacts(id: string): ReturnType<typeof readArtifacts>;
   /** user.message attachments and worker.turn_end reply files of these entries. */
@@ -403,6 +444,7 @@ export function createCoordinators(host: CoordinatorsHost, options: Coordinators
     ctx.tools.set(tool.name, tool);
   for (const tool of [
     workerNoteTool(ctx),
+    proposeQuestionsTool(ctx),
     workerMessageTool(ctx),
     notifyRouterTool(ctx),
     artifactTool(ctx),
@@ -433,6 +475,7 @@ export function createCoordinators(host: CoordinatorsHost, options: Coordinators
       const data = await inspectPreference(ctx, row, row.defaults.router.provider);
       return ctx.db.transaction((tx) => changePreference(ctx, tx, id, data).dropped);
     },
+    followCatalog: (id, catalog) => ctx.db.transaction((tx) => followCatalog(ctx, tx, id, catalog)),
     create: (input, scope) => create(ctx, input, scope),
     list: () => listCoordinators(host.db),
     get: (coordinatorId) => getCoordinator(host.db, coordinatorId),
@@ -471,8 +514,14 @@ export function createCoordinators(host: CoordinatorsHost, options: Coordinators
     recap: (id) => recapChoices(ctx.db, id),
     threadState: (id) => threadState(ctx.db, id),
     threadPage: (id, page) => readThreadPage(ctx.db, id, page),
+    search: (id, input, viewer, start) =>
+      viewer === 'user'
+        ? searchHistory(ctx.db, host.sessions, { coordinatorId: id, input, start })
+        : searchThread(ctx.db, { coordinatorId: id, input, viewer, start }),
     blockPlacement: (id, n) => blockPlacement(ctx.db, id, n),
+    artifactFileId: (id, key, path) => artifactFileId(ctx.db, id, key, path),
     artifactByFile: (id, fileId) => artifactByFile(ctx.db, id, fileId),
+    artifactAnnotations: (id, key) => readArtifactAnnotations(ctx.db, id, key),
     artifacts: (id) => readArtifacts(ctx.db, id),
     entryFiles: (id, seqs) => entryFiles(ctx.db, id, seqs),
     replyFile: (id, n) => readReplyFile(ctx.db, id, n),

@@ -4,6 +4,7 @@ import type {
   CoordinatorEntryVNext,
   CoordinatorOverviewCard,
   CoordinatorQuestionGroupAnswerInput,
+  CoordinatorRef,
   Item,
 } from '../../lib/api/types.ts';
 import type { CoordinatorWork as PageWork } from '../../features/coordinator/CoordinatorWorkPage.tsx';
@@ -25,6 +26,7 @@ import {
   userGroupAnswers,
   userOverview,
   userRecap,
+  userPoints,
   userSays,
   worker,
   workerReply,
@@ -244,7 +246,12 @@ export function demoNext(demo: WorkDemo): string | null {
 }
 
 /** The user's words, exactly as typed: queued for the Router. */
-export function demoSend(demo: WorkDemo, text: string, attachments: CoordinatorAttachment[] = []): WorkDemo {
+export function demoSend(
+  demo: WorkDemo,
+  text: string,
+  attachments: CoordinatorAttachment[] = [],
+  refs: CoordinatorRef[] = [],
+): WorkDemo {
   const seq = nextSeq(demo);
   // The Server marks what it takes for a Recap or an Overview by this rule (packages/coordinator commands.ts say).
   const at = demo.now.toISOString();
@@ -252,7 +259,7 @@ export function demoSend(demo: WorkDemo, text: string, attachments: CoordinatorA
     ? userRecap(seq, at, text)
     : /^\/overview(?:\s|$)/.test(text)
       ? userOverview(seq, at, text)
-      : userSays(seq, at, text);
+      : userPoints(userSays(seq, at, text), refs);
   return {
     ...demo,
     fresh: [],

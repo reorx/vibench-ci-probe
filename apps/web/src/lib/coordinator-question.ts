@@ -28,6 +28,7 @@ export interface QuestionGroup {
 export function questionGroups(questions: readonly CoordinatorQuestion[]): QuestionGroup[] {
   const held = new Map<number, CoordinatorQuestion[]>();
   for (const question of [...questions].sort((a, b) => a.n - b.n)) {
+    if (question.proposedEntry === question.askedEntry) continue;
     const group = held.get(question.askedEntry);
     if (group) group.push(question);
     else held.set(question.askedEntry, [question]);
@@ -38,7 +39,10 @@ export function questionGroups(questions: readonly CoordinatorQuestion[]): Quest
       askedEntry,
       questions: all,
       forWorker: all[0]!.forWorker,
-      since: all[0]!.createdAt,
+      since:
+        all[0]!.proposedEntry == null
+          ? all[0]!.createdAt
+          : (all.find((q) => q.status === 'open')?.statusSince ?? all[0]!.createdAt),
     }));
 }
 
@@ -112,6 +116,73 @@ export function openQuestions(questions: readonly CoordinatorQuestion[]): Coordi
   return questions
     .filter((question) => question.status === 'open')
     .sort((a, b) => a.statusSince.localeCompare(b.statusSince) || a.n - b.n);
+}
+
+// Questions a Worker proposed (kb/plans/2026-12-21-worker-questions-and-artifact-loop/worker-questions.md
+// 「你看到什么」): `proposed` until the Coordinator sends them as a group, which moves `askedEntry` off
+// `proposedEntry`. The page never calls the sender the Router.
+
+/** The Coordinator sent it to the user, whatever became of it since. */
+function wasSent(question: CoordinatorQuestion): boolean {
+  return question.proposedEntry !== null && question.askedEntry !== question.proposedEntry;
+}
+
+export interface Proposal {
+  /** The turn's Questions the page has, by number. */
+  questions: CoordinatorQuestion[];
+  /** The tag beside the Worker's reply. */
+  words: string;
+  /** Once none waits to be sent and some were: the Question whose group the tag opens. Else the tag reads them. */
+  go: number | null;
+}
+
+/** What a Worker's turn proposed (`content.proposed`), as it stands now; null when the page has none of them. */
+export function proposalOf(
+  ids: readonly string[] | undefined,
+  questions: readonly CoordinatorQuestion[],
+): Proposal | null {
+  const wanted = new Set((ids ?? []).map(questionNumber));
+  const mine = questions.filter((question) => wanted.has(question.n)).sort((a, b) => a.n - b.n);
+  if (mine.length === 0) return null;
+  const total = mine.length;
+  const held = mine.filter((question) => question.status === 'proposed').length;
+  const sent = mine.filter(wasSent);
+  const words =
+    held === total
+      ? `提了 ${total} 道题，还没发给你`
+      : held > 0
+        ? `提了 ${total} 道题，${held} 道还没发给你`
+        : sent.length === total
+          ? `提的 ${total} 道题已发给你`
+          : sent.length > 0
+            ? `提的 ${total} 道题发给你 ${sent.length} 道，取消了 ${total - sent.length} 道`
+            : `提的 ${total} 道题都取消了`;
+  return { questions: mine, words, go: held === 0 && sent.length > 0 ? sent[0]!.n : null };
+}
+
+/** Where one proposed Question stands, on the read-only list. */
+export function proposedState(question: CoordinatorQuestion): string {
+  if (question.status === 'cancelled') return '已取消';
+  return question.status === 'proposed' ? '还没发给你' : '已发给你';
+}
+
+/**
+ * The left column's Questions: those waiting for the user (longest first), then those a Worker proposed and the
+ * Coordinator has not sent yet (by number), each saying who it is for or who proposed it.
+ */
+export function waitingRows(
+  questions: readonly CoordinatorQuestion[],
+): { question: CoordinatorQuestion; held: boolean; words: string }[] {
+  const open = openQuestions(questions).map((question) => ({
+    question,
+    held: false,
+    words: question.forWorker ? `等你回答 · 来自 ${question.forWorker}` : '等你回答',
+  }));
+  const held = questions
+    .filter((question) => question.status === 'proposed')
+    .sort((a, b) => a.n - b.n)
+    .map((question) => ({ question, held: true, words: `还没发给你 · ${question.forWorker ?? 'Worker'} 提的` }));
+  return [...open, ...held];
 }
 
 /** A, B, C … by the option's place. */

@@ -38,6 +38,14 @@ install_dispatcher() {
   if [ "$(uname -s)" != Darwin ] || [ "$(uname -m)" != arm64 ]; then
     echo 'Dispatcher requires macOS arm64' >&2; exit 1
   fi
+  macos=$(sw_vers -productVersion) || macos=
+  major=$(printf '%s' "$macos" | cut -d. -f1)
+  case "$major" in
+    ''|*[!0-9]*) echo "Vibench requires macOS 15 or later; could not read the version of this Mac (sw_vers -productVersion: \"$macos\")" >&2; exit 1 ;;
+  esac
+  if [ "$major" -lt 15 ]; then
+    echo "Vibench requires macOS 15 or later; this Mac runs macOS $macos" >&2; exit 1
+  fi
   server=__PUBLIC_URL__
   # The Vibench home: VIBENCH_HOME when set (an absolute path, or ~/... under HOME), ~/.vibench otherwise.
   vh=$(printenv VIBENCH_HOME || true)

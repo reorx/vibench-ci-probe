@@ -1,6 +1,12 @@
-/** API 158. Installed Web listener only, before routing and version checks. */
+/** API 164. GET /api/auth/methods, anonymous. */
+export const API_AUTH_METHODS = {
+  accountMissing: 'local entrance: true while the database has no user; device channel: always false, never read',
+} as const;
+
+/** API 168. Installed Web listener only, before routing and version checks. */
 export const API_WEB_ENTRY = {
-  hosts: 'localhost or 127.0.0.1 at actual HTTP port, configured Portless name.localhost at HTTPS 443 only',
+  hosts:
+    'localhost or 127.0.0.1 at actual HTTP port, configured Portless name.localhost at HTTPS 443, configured LAN IPv4 at actual HTTP port on LAN listener only',
   forbidden: '403 web_host_forbidden, no-store, both version headers, HEAD without body',
 } as const;
 
@@ -48,6 +54,9 @@ export const API_DEVICE_PERMISSIONS = {
   routes: ['POST /api/devices/:id/permissions/check', 'POST /api/devices/:id/permissions/:permission/request'],
   automation:
     'permission=automation sends permission.request for each ungranted target (finder, system_events); mode=settings opens once; screen_locked short-circuits',
+  /** API 166. It was always unknown, and a request never answered already_granted. */
+  localNetwork:
+    'local_network in items is granted, denied or not_determined as macOS recorded it, unknown when the record cannot be read; a request answers already_granted when granted and settings_opened when denied',
   outcomes: ['already_granted', 'prompted', 'settings_opened', 'screen_locked', 'unavailable'],
   modes: ['ask', 'settings'],
   setupGuide:
@@ -90,7 +99,7 @@ export const API_SETUP_GUIDE = {
 export const API_COORDINATOR_OVERVIEW = {
   overview:
     'GET /api/coordinators/:id?have=part.digest,... returns CoordinatorOverviewRead with all digests and only changed parts. Ignore unknown names, reject malformed have with 400.',
-  task: 'GET /api/coordinators/:id/tasks/:n returns CoordinatorTaskDetail or 404. Overviews include summary and latestNote only. Worker message previews use the first line, up to 200 code points.',
+  task: 'API 173: GET /api/coordinators/:id/tasks/:n returns CoordinatorTaskDetail or 404. Overviews replace content and notes with summary and latestNote. Both include evidence and approval (null unless done, then kind independent/user/self/coordinator, by Worker name or null, staleSince first visible later implementation turn seq or null). Worker message previews use the first line, up to 200 code points.',
   tunnel:
     'Accept-Encoding: gzip opts into Content-Encoding: gzip without Content-Length for allowlisted tunnel GET 200 JSON responses of at least 1024 bytes (Coordinator, session, Issue, project, Deck).',
 } as const;
@@ -100,6 +109,24 @@ export const API_WORKER_BACKGROUND_TASKS = {
   records: ['worker.turn_end', 'worker_stalled'],
   backgroundTaskDetails:
     'optional array of {description: string | null, startedAt: ISO, timedOut: boolean}. No description during takeover or after private attachments.',
+} as const;
+
+/** API 167: the installed and the latest version of the Agents on a device, and their own update commands. */
+export const API_AGENT_VERSIONS = {
+  versions:
+    'GET /api/devices/:id/agents/versions returns {versions: AgentVersion[]}, one for each Agent. Asks the device when the last answer is older than 10 minutes (1 minute for one without a latest version) or another version was seen since; not while it is offline, Claude is paused or the Agent is being updated.',
+  sessions: 'sessions of the Agent with a process in the last monitor.state sample',
+  update:
+    'POST /api/devices/:id/agents/:agent/update returns 202 {version: AgentVersion} with update.state running. When it succeeds the models are checked again before the state is idle.',
+  failed:
+    "update {state: 'failed', at, output, error}: output is at most 4 KB; kept until the next update, in memory. What the device answers is here and not a status of the POST, also agent_not_found. After dispatcher_disconnected and command_timeout a later version other than before makes it idle.",
+  errors: {
+    invalid_request: 400,
+    not_found: 404,
+    claude_halted: 409,
+    agent_update_running: 409,
+    dispatcher_offline: 503,
+  },
 } as const;
 
 /** API 128: Antigravity supports plan review, questions and Gemini quota. */
@@ -761,6 +788,23 @@ export const API_COORDINATORS = {
     blockDetail: 'all attempts',
     entryDetail: 'full content and referenced block summaries',
   },
+  search: {
+    since: 'API 169: POST /api/coordinators/:id/search, a read: no rev, no write, no push; also when ended',
+    match:
+      'terms split at whitespace, 8 at most, every one a literal substring of the same entry; ASCII letters in any case',
+    scopes: {
+      mine: 'user.answer, and user.message but /recap, /overview and private words in a taken-over session',
+      received: 'nonblank router.turn_end and worker.turn_end replies, worker.message to router',
+      all: 'mine, received, the other user.message, worker.message between Workers, the words written in accepted calls, and session.text',
+    },
+    sessionText:
+      "API 170: kind 'session.text' with session { worker, n, item, turn }: what a Worker wrote in a session on the way to its reply. Only in the scope all and only with a query; not when it is the reply itself. seq is the worker.turn_end of the same session and turn, null while the Thread has none; no links",
+    never: 'cancelled words, rejected and built-in calls, calls without words of their own, system.event',
+    blankQuery: 'lists the scope; write_status calls neither listed nor counted',
+    text: 'from 20 code points before the first hit, 300 long, longer only to hold that hit; the first 300 without a query. The words of a Deck start count from deckStart.userTextStart',
+    order:
+      'newest first; before is a cursor from the last hit, exclusive; totals of all three scopes on every page. session.text comes right after its reply; API 171: without one by its own time, right after the first entry later than it. The pages after the first are of the Thread as the first found it',
+  },
   title: 'trimmed, nonempty, single line, at most 80 Unicode code points',
   preference:
     'API 162: router.contextLimit is the file limit in tokens or null. Project replaces global, fallback builtin. Reload rejects missing (404), invalid (422) or ended (409), retains start choices and returns dropped paths. Worker behavior is snapshotted.',
@@ -787,12 +831,17 @@ export const API_COORDINATORS = {
       '{ rev, summary, router } without delivery. contextSwitch.defaultTokens uses the Coordinator preference before host defaults. 409 router_threshold_changed on stale edits or pending switch',
     workerDisplay:
       'Worker registrations add pinnedAt, color, contextSwitch (advisor thresholds or null). PATCH accepts pinned and/or color (blue, teal, green, violet, magenta or null), including after end. Returns { worker }. Pinning archived workers fails with worker_archived.',
+    modelsChanged:
+      'API 165: system.event models_changed { moved, skipped, preference }, expects info, to each open Coordinator of the device whose aliases name other models after a catalog change; none when nothing changed',
+    workerArchivedAt: 'API 163: Worker registrations include archivedAt, the last archive time, or null while active',
     workerEffort:
       'API 161: workerStates and archivedWorkerStates include observedEffort from the current session’s latest start or null, independent of registered effort',
     workerActivity:
       'API 155: workerStates and archivedWorkerStates include lastActivityAt for the current session or null',
     workerSwitch: '{ rev }; queues a switch on the next input to an idle active advisor; missing Worker is not_found',
   },
+  proposals:
+    'API 172: proposedEntry (worker.call seq or null), proposed status before release, worker.turn_end proposed IDs and proposal_reminder event. Only open Questions can be answered. Up to six per group.',
   question:
     'open cards appear in attention after a Router that needs the user and before Flags; answer once by number with option, verbatim non-blank text or both; ownership comes from login; ending preserves open cards',
   takeover: {
@@ -874,25 +923,30 @@ export const API_COORDINATOR_FILES = {
   message: {
     attachments: 'upload ids (upl_), at most 20, same login, unexpired, distinct names',
     blankTextWithAttachments: true,
+    refs: 'Router only, no @name, to or via. Up to 50 visible {to:E:n} or {to:A<n>-<version>,quote:1..2000,text:1..8192}. Annotations allow blank body. Invalid references return 400.',
   },
   entry: {
     placement: {
       held: ['attachments', 'worker', 'dropped', null],
       heldDetail: ['retrying', 'attachments_failed', 'worker_archived', 'cancelled', null],
     },
+    refs: 'user.message preserves refs in order, links deduplicates targets',
     attachments: 'user.message with attachments: { fileId, name, mime, size, width, height, delivered }[]',
     replyFiles: 'worker.turn_end: { n, path, name, artifact, artifactVersion }[] and replyFilesChecked',
     turnEndArtifacts:
-      'content.artifacts: { id, title, path }[] last per path in submission order, IDs in artifacts, links, materials and evidence use A<n>-<version> including version 1, legacy A<n> pins version 1',
+      'content.artifacts: { id, title, path, files?: number }[] last per path in submission order, IDs in artifacts, links, materials and evidence use A<n>-<version> including version 1, legacy A<n> pins version 1',
     systemEvent: 'attachment_delivery_failed { entry, code, file, message, worker?, via?: session }',
   },
   detail: {
-    artifacts: 'CoordinatorArtifact[] all versions oldest first, version: number, clearedAt: string | null',
+    artifacts:
+      'CoordinatorArtifact[] all versions oldest first, version: number, clearedAt: string | null, files: { path, fileId, name, mime, size }[]',
     questionMaterials:
       'sources: string[] (Worker then Router), materials: string[] (latest per source path at question time unless versions named in question, impact or options)',
     taskEvidence: 'evidence: string[]',
   },
   file: 'GET /api/coordinators/:id/files/:fileId',
+  annotations: 'exact version or 404, visible annotations: {entry,at,quote,text}[] in Thread and message order',
+  tree: 'GET /api/coordinators/:id/artifacts/:key/tree/:path{.+} exact version, main name or member relative path',
   replyFile: 'GET /api/coordinators/:id/reply-files/:n',
   replyFileState: {
     route: 'GET /api/coordinators/:id/reply-files/:n/state',
@@ -1159,6 +1213,12 @@ export const API_ROUTES = [
     statuses: ['200'],
   },
   {
+    method: 'POST',
+    path: '/api/coordinators/:id/search',
+    requests: ['readBody(c, coordinatorSearchBody)', "c.req.param('id')"],
+    statuses: ['200'],
+  },
+  {
     method: 'GET',
     path: '/api/coordinators/:id/blocks/:n',
     requests: ["parse(coordinatorOrdinalParam, c.req.param('n'))", "c.req.param('n')", "c.req.param('id')"],
@@ -1174,6 +1234,24 @@ export const API_ROUTES = [
       "c.req.param('name')",
     ],
     statuses: ['200'],
+  },
+  {
+    method: 'GET',
+    path: '/api/coordinators/:id/artifacts/:key/annotations',
+    requests: ["c.req.param('id')", "c.req.param('key')"],
+    statuses: ['200'],
+  },
+  {
+    method: 'GET',
+    path: '/api/coordinators/:id/artifacts/:key/tree/:path{.+}',
+    requests: [
+      "c.req.param('id')",
+      "c.req.param('key')",
+      "c.req.param('path')",
+      'parse(fileQuery, c.req.query())',
+      'c.req.query()',
+    ],
+    statuses: [],
   },
   {
     method: 'GET',
@@ -1401,6 +1479,18 @@ export const API_ROUTES = [
       "c.req.query('agent')",
     ],
     statuses: ['200'],
+  },
+  {
+    method: 'GET',
+    path: '/api/devices/:id/agents/versions',
+    requests: ["c.req.param('id')"],
+    statuses: ['200'],
+  },
+  {
+    method: 'POST',
+    path: '/api/devices/:id/agents/:agent/update',
+    requests: ["parse(agentParam, c.req.param('agent'))", "c.req.param('agent')", "c.req.param('id')"],
+    statuses: ['202'],
   },
   {
     method: 'POST',

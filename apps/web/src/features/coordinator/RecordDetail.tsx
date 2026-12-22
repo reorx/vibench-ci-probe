@@ -1,15 +1,18 @@
 import { useCoordinatorTask } from '@/app/coordinator-queries.ts';
 import { useParams } from 'react-router';
 import { ArrowUpRight } from 'lucide-react';
+import { Prose } from '@/components/Prose.tsx';
 import { DetailDialog } from './DetailDialog.tsx';
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import type { CoordinatorDecision, CoordinatorFlag, CoordinatorTaskVNext } from '@/lib/api/types.ts';
 import { storedId } from '@/lib/coordinator-artifacts.ts';
 import { answerWords, cancelWords, closedWords } from '@/lib/coordinator-question.ts';
+import { inlineTokens } from '@/lib/coordinator-thread.ts';
 import { latestNote, stateWords } from '@/lib/coordinator-work.ts';
 import { formatFull } from '@/lib/format.ts';
 import type { CoordinatorWork } from './CoordinatorWorkPage.tsx';
-import { taskWords } from './parts.tsx';
+import { approvalWords, taskWords } from './parts.tsx';
+import { ArtifactChips } from './Artifacts.tsx';
 import type { MobileWork } from './use-mobile-work.ts';
 
 type Row = CoordinatorDecision | CoordinatorFlag | CoordinatorTaskVNext;
@@ -49,6 +52,7 @@ export function useRecordDetails(
   work: CoordinatorWork,
   mobile: MobileWork | undefined,
   onWorker: (name: string) => void,
+  onEntry: (seq: number) => void,
 ) {
   const { tasks, flags, decisions } = work;
   const previews = useMemo(() => recordIndex({ tasks, flags, decisions }), [tasks, flags, decisions]);
@@ -59,7 +63,7 @@ export function useRecordDetails(
     if (!mobile) return;
     // The close function from before open() has no layer to pop on a bare Thread.
     if (layer === 'record') back.current = mobile.close;
-    else if (back.current) {
+    else if (back.current && !mobile.layers.includes('record')) {
       back.current = null;
       setSelection(null);
     }
@@ -89,11 +93,19 @@ export function useRecordDetails(
     }
   };
   // Opening also waits for its history entry. Escape must never close the surface below it.
-  const shown = mobile && selection?.phone && layer !== 'record' ? null : selection;
+  const underViewer = layer === 'viewer' && mobile?.layers.at(-2) === 'record';
+  const shown = mobile && selection?.phone && layer !== 'record' && !underViewer ? null : selection;
   const item = shown && previews.get(shown.id);
   const dialog =
     shown && item ? (
-      <RecordDialog id={shown.id} item={item} close={close} opener={shown.opener}>
+      <RecordDialog
+        id={shown.id}
+        item={item}
+        close={close}
+        opener={shown.opener}
+        onEntry={onEntry}
+        leave={mobile?.closeToWork ?? close}
+      >
         <RecordBody
           work={work}
           row={item.row}
@@ -107,7 +119,7 @@ export function useRecordDetails(
         详情已关闭，返回上一页
       </button>
     ) : null;
-  return { links: { phone: !!mobile, previews, open }, dialog };
+  return { links: { phone: !!mobile, previews, open }, dialog, close };
 }
 
 function RecordDialog({
@@ -115,26 +127,43 @@ function RecordDialog({
   item,
   close,
   opener,
+  onEntry,
+  leave,
   children,
 }: {
   id: string;
   item: Entry;
   close: () => void;
   opener: HTMLElement | null;
+  onEntry: (seq: number) => void;
+  leave: () => void;
   children: ReactNode;
 }) {
+  // Wait for the dialog to release focus before asking the Thread to focus the target.
+  const target = useRef<number | null>(null);
+  const jump = (seq: number) => {
+    target.current = seq;
+    leave();
+  };
   return (
     <DetailDialog
       title={item.kind + ' ' + id}
       close={close}
       opener={opener}
+      restoreFocus={() => {
+        if (target.current !== null) onEntry(target.current);
+        else opener?.focus({ preventScroll: true });
+      }}
       status={<span className="text-[13px] text-neutral-500 dark:text-neutral-400">{item.status}</span>}
     >
       <div
         key={id}
         className="min-h-0 space-y-4 overflow-y-auto overscroll-contain p-5 text-sm leading-relaxed whitespace-pre-wrap [overflow-wrap:anywhere]"
       >
-        <h3 className="text-[17px] leading-snug font-semibold">{item.title}</h3>
+        <h3 className="text-[17px] leading-snug font-semibold">
+          <Words text={item.title} />
+        </h3>
+        {'approval' in item.row && item.row.approval && <TaskApproval task={item.row} jump={jump} />}
         {children}
         <p className="border-t border-neutral-200 pt-3 text-xs text-neutral-500 dark:border-neutral-700 dark:text-neutral-400">
           记录于 {formatFull(item.row.createdAt)}
@@ -144,12 +173,66 @@ function RecordDialog({
   );
 }
 
+function TaskApproval({ task, jump }: { task: CoordinatorTaskVNext; jump: (seq: number) => void }) {
+  const { approval, approvalEntry, evidence } = task;
+  if (!approval) return null;
+  const { staleSince } = approval;
+  return (
+    <Field label="怎么验的">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+        {approvalEntry === null ? (
+          approvalWords(approval)
+        ) : (
+          <button
+            type="button"
+            className="py-1 text-left text-blue-600 hover:underline dark:text-blue-300"
+            onClick={() => jump(approvalEntry)}
+          >
+            {approvalWords(approval)} <ArrowUpRight className="inline" size={15} />
+          </button>
+        )}
+        {evidence.length ? (
+          <div className="crd task-evidence">
+            <ArtifactChips label="验证证据" items={evidence.map((id) => ({ id }))} />
+          </div>
+        ) : (
+          <span className="text-neutral-500 dark:text-neutral-400">没有留证据</span>
+        )}
+      </div>
+      {staleSince !== null && (
+        <button
+          type="button"
+          className="py-1 text-amber-700 hover:underline dark:text-amber-400"
+          onClick={() => jump(staleSince)}
+        >
+          认可之后又有改动 <ArrowUpRight className="inline" size={15} />
+        </button>
+      )}
+    </Field>
+  );
+}
+
 function Field({ label, children }: { label: string; children: ReactNode }) {
   return (
     <section>
       <h4 className="mb-1 text-[13px] font-medium text-neutral-500 dark:text-neutral-400">{label}</h4>
       {children}
     </section>
+  );
+}
+
+/** A title or a question: one line, with only its bold and code drawn. */
+function Words({ text }: { text: string }) {
+  return inlineTokens(text, []).map((token, i) =>
+    token.kind === 'bold' ? (
+      <strong key={i}>{token.text}</strong>
+    ) : token.kind === 'code' ? (
+      <code key={i} className="rounded bg-neutral-200/60 px-1 text-[0.88em] dark:bg-neutral-600">
+        {token.text}
+      </code>
+    ) : (
+      token.raw
+    ),
   );
 }
 
@@ -195,11 +278,21 @@ function RecordBody({
   return (
     <>
       {'chose' in row ? (
-        <Field label="原因">{row.why}</Field>
+        <Field label="原因">
+          <Prose text={row.why} />
+        </Field>
       ) : (
         <>
-          {row.impact && <Field label="影响">{row.impact}</Field>}
-          {row.state && <Field label="当前情况">{row.state}</Field>}
+          {row.impact && (
+            <Field label="影响">
+              <Prose text={row.impact} />
+            </Field>
+          )}
+          {row.state && (
+            <Field label="当前情况">
+              <Prose text={row.state} />
+            </Field>
+          )}
           {row.blocking && row.status === 'open' && row.blockingSince && (
             <Field label="开始阻塞">{formatFull(row.blockingSince)}</Field>
           )}
@@ -211,9 +304,9 @@ function RecordBody({
             {questions.map((q) => (
               <div key={q.n} className="rounded-lg bg-neutral-100 px-3 py-2 dark:bg-neutral-700">
                 <p className="font-medium">
-                  Q{q.n} · {q.question}
+                  Q{q.n} · <Words text={q.question} />
                 </p>
-                {q.impact && <p>{q.impact}</p>}
+                {q.impact && <Prose text={q.impact} />}
                 <p className="mt-1 text-neutral-600 dark:text-neutral-300">
                   {q.answer
                     ? `你的回答 · ${answerWords(q, q.answer)}`
@@ -252,7 +345,7 @@ function TaskBody({
   );
   return (
     <>
-      {data?.content && <p>{data.content}</p>}
+      {data?.content && <Prose text={data.content} />}
       {!data && !error && <p role="status">正在读取正文</p>}
       {error && (
         <div role="alert">
@@ -267,7 +360,11 @@ function TaskBody({
           </button>
         </div>
       )}
-      {row.droppedReason && <Field label="不做的原因">{row.droppedReason}</Field>}
+      {row.droppedReason && (
+        <Field label="不做的原因">
+          <Prose text={row.droppedReason} />
+        </Field>
+      )}
       {row.workers.length > 0 && (
         <Field label="Worker">
           {row.workers.map((name) => {
@@ -306,7 +403,7 @@ function TaskBody({
                 <p className="text-xs text-neutral-500 dark:text-neutral-400">
                   {by ?? 'Coordinator'} · {formatFull(at)}
                 </p>
-                {text}
+                <Prose text={text} />
               </li>
             ))}
           </ol>

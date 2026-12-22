@@ -2,12 +2,13 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, it } from '@vibench/test-kit';
 import { directWorld, NAME } from '../../../packages/coordinator/test/support/direct.ts';
-import { expectNoLeak, routerSees } from '../../../packages/coordinator/test/support/leak.ts';
+import { expectNoLeak, neighbour, routerSees } from '../../../packages/coordinator/test/support/leak.ts';
 import { attemptText } from '../../../packages/coordinator/src/composer/attempt.ts';
 import { MIGRATIONS_DIR } from '../src/db/client.ts';
 
 it('opens a migrated Thread with its decisions, materials, private turns and verbatim batch history', async () => {
   const t = await directWorld({ task: true });
+  await neighbour(t);
   const { w, id } = t;
   const turn = t.turnEnds()[0]!;
   const call = (tool: string, args: object) => w.call(id, tool, args);

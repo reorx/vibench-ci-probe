@@ -38,6 +38,7 @@ function spellStart(
         eq(crdQuestions.coordinatorId, coordinatorId),
         eq(crdQuestions.forWorker, name),
         ne(crdQuestions.status, 'open'),
+        ne(crdQuestions.status, 'proposed'),
       ),
     )
     .get()?.at;

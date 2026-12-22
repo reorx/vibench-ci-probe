@@ -22,6 +22,15 @@ describe('commandFailure：Coordinator 命令失败时说什么', () => {
     expect(commandFailure('reload', refused)).toBe('重新读取配置没成功：这个 Coordinator 已经结束');
   });
 
+  it('列表里叫「结束」「重新打开」；命令没发出去就失败的一定没做成，不说不确定', () => {
+    expect(commandFailure('end', refused, { name: '结束' })).toBe('结束没成功：这个 Coordinator 已经结束');
+    expect(commandFailure('reopen', refused, { name: '重新打开' })).toBe('重新打开没成功：这个 Coordinator 已经结束');
+    for (const error of lost) {
+      expect(commandFailure('end', error, { name: '结束' })).toMatch(/^不确定这次结束成没成/);
+      expect(commandFailure('end', error, { name: '结束', unsent: true })).toMatch(/^结束没成功：/);
+    }
+  });
+
   it('整组回答：别人先答了或 Router 取消了就照实说；丢了回执不说没成功、不叫人再试', () => {
     expect(commandFailure('answer', new ApiError(409, 'question_not_open', 'Question group is closed'))).toBe(
       '这一组问题已经答过或取消了，你的回答没有送出。页面上是现在的状态',

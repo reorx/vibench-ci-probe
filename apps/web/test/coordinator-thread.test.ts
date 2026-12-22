@@ -214,6 +214,18 @@ describe('threadView：一块是 Router 的一个 turn', () => {
     expect(view.map((item) => (item.kind === 'between' ? item.entry.seq : item.kind))).toEqual(['block', 4]);
   });
 
+  it('Worker 提题的那次调用也不成行：回复下的标签写着提了几道', () => {
+    const view = threadView(
+      [
+        userSays(1, at(0), '开始', 1),
+        workerWrite(2, at(1), 'home-layout', 'propose_questions', {}, 'Proposed Q1, Q2.', ['Q1', 'Q2']),
+        workerTaskOp(3, at(1), 'home-layout', 'create_task', ['T14']),
+      ],
+      [{ n: 1, state: 'done' }],
+    );
+    expect(view.map((item) => (item.kind === 'between' ? item.entry.seq : item.kind))).toEqual(['block', 3]);
+  });
+
   it('块的位置按它的第一条输入；输入不在手上时按它最早的那条', () => {
     const view = threadView(
       [
@@ -1506,6 +1518,10 @@ describe('直接谈和 @名字（直通这一批）', () => {
     expect(
       systemWords(systemEvent(4, at(0), { event: 'questions_cancelled', worker: 'builder', questions: ['Q3', 'Q4'] })),
     ).toBe('你直接对 builder 说了话，替它问的 Q3、Q4 已取消');
+    // The page does not name the Router: the reminder is told as what it is about.
+    expect(systemWords(systemEvent(5, at(0), { event: 'proposal_reminder' }, null, ['Q5', 'Q6']))).toBe(
+      'Worker 提的 Q5、Q6 还没发给你，已提醒 Coordinator 处理',
+    );
   });
 });
 
@@ -1663,7 +1679,12 @@ describe('取消还没送出的话（API 121）', () => {
   });
 
   it('那一行写明条数', () => {
-    expect([1, 2, 12].map(cancelledLine)).toEqual(['已取消 1 条消息', '已取消 2 条消息', '已取消 12 条消息']);
+    expect([1, 2, 12].map((count) => cancelledLine(count))).toEqual([
+      '已取消 1 条消息',
+      '已取消 2 条消息',
+      '已取消 12 条消息',
+    ]);
+    expect(cancelledLine(1, 3)).toBe('已取消 1 条消息，3 条批注放回「没发」');
   });
 
   it('不计入排着的条数，留在原来的位置，相邻的合成一行', () => {

@@ -1,5 +1,6 @@
 import type { DraftAttachment } from '../features/attachments/use-attachment-draft.ts';
 import { type KeptAttachment, keptAttachments } from './attachments.ts';
+import { keptTarget, replyHold, type ReplyTarget } from './coordinator-refs.ts';
 import { isBlank } from './forms.ts';
 
 // What the user is writing to a Coordinator's Router, one draft per Coordinator, held by whoever renders
@@ -18,12 +19,17 @@ import { isBlank } from './forms.ts';
 // each uploaded as it is added (features/attachments). They go only when every one is uploaded, the
 // words may then be blank. They leave and come back with the words; one added while the send waited is
 // the new draft's.
+//
+// The message the words reply to is part of the draft as well (「回复一条消息」): it goes, comes back and is handed
+// over with them. One picked while a send waits stands when that send fails: the words that come back join it.
 
 /** Words and the files that go with them. */
 export interface DraftContent {
   text: string;
   /** The files to go with the words, in the order added. */
   attachments: readonly DraftAttachment[];
+  /** The message the words reply to; absent for words that reply to none. */
+  reply?: ReplyTarget;
 }
 
 export interface ComposerDraft extends DraftContent {
@@ -35,14 +41,16 @@ export interface ComposerDraft extends DraftContent {
 
 const NO_DRAFT: ComposerDraft = { text: '', attachments: [], edit: 0, sending: null };
 
-/** What a reload hands over of one draft: its text alone as before, or with the uploads done. */
-type KeptDraft = string | { text: string; attachments: KeptAttachment[] };
+/** What a reload hands over of one draft: its text alone as before, or with the uploads done and what it replies to. */
+type KeptDraft = string | { text: string; attachments: KeptAttachment[]; reply?: ReplyTarget };
 
 export interface DraftStore {
   get(id: string): ComposerDraft;
   edit(id: string, text: string): void;
   /** Changes the draft's files from what they are when the change lands (an upload done). */
   attach(id: string, change: (current: DraftAttachment[]) => DraftAttachment[]): void;
+  /** Has the draft reply to `target`, in place of the one before; null: to none. The words stay as they are. */
+  reply(id: string, target: ReplyTarget | null): void;
   /** Puts words and files back in the draft, in front of what is there, on lines of their own. */
   putBack(id: string, content: DraftContent): void;
   /**
@@ -59,13 +67,13 @@ export interface DraftStore {
   unsent(): Record<string, KeptDraft> | undefined;
   /**
    * Takes the draft's words and files out and sends them through `deliver`, the files as their upload
-   * ids, unless there is nothing to send, a file is not uploaded (sendHold), or it already waits on a
-   * send. `blank`: there is something to send besides the words and files (the option picked on an
+   * ids, unless there is nothing to send, a file is not uploaded (sendHold), a reply starts with an @name
+   * (replyHold), or it already waits on a send. `blank`: there is something to send besides the words and files (the option picked on an
    * answer card).
    */
   send(
     id: string,
-    deliver: (text: string, attachments: string[]) => Promise<unknown> | void,
+    deliver: (text: string, attachments: string[], reply?: ReplyTarget) => Promise<unknown> | void,
     options?: { blank?: boolean },
   ): void;
   subscribe(listener: () => void): () => void;
@@ -93,12 +101,23 @@ export function heldAttachments(draft: ComposerDraft): readonly DraftAttachment[
   return draft.sending ? [...draft.sending.attachments, ...draft.attachments] : draft.attachments;
 }
 
-/** `first` in front of `then`, on lines of their own. */
+/** `first` in front of `then`, on lines of their own; they reply to what was picked last. */
 function joined(first: DraftContent, then: DraftContent): DraftContent {
   return {
     text: first.text !== '' && then.text !== '' ? `${first.text}\n${then.text}` : first.text + then.text,
     attachments: [...first.attachments, ...then.attachments],
+    reply: then.reply ?? first.reply,
   };
+}
+
+/** Whether something holds the draft back: its files, whom it is written to, or a send not answered yet. */
+function heldBack(draft: ComposerDraft): boolean {
+  return sendHold(draft) !== undefined || replyHold(draft) !== undefined || draft.sending !== null;
+}
+
+/** Whether Enter or the button sends the draft now. */
+export function canSend(draft: ComposerDraft): boolean {
+  return hasContent(draft) && !heldBack(draft);
 }
 
 /**
@@ -108,7 +127,7 @@ function joined(first: DraftContent, then: DraftContent): DraftContent {
  */
 export function sendButton(draft: ComposerDraft): { disabled: boolean } | undefined {
   if (draft.attachments.length === 0) return undefined;
-  return { disabled: !hasContent(draft) || sendHold(draft) !== undefined || draft.sending !== null };
+  return { disabled: !canSend(draft) };
 }
 
 /**
@@ -142,11 +161,13 @@ export function createKeptDraftStore(handover: Handover): DraftStore {
       continue;
     }
     if (typeof value !== 'object' || value === null) continue;
-    const { text, attachments } = value as Record<string, unknown>;
+    const { text, attachments, reply } = value as Record<string, unknown>;
     if (typeof text !== 'string') continue;
     store.edit(id, text);
     const files = keptAttachments(attachments) ?? [];
     if (files.length > 0) store.attach(id, () => files.map(fromKept));
+    const target = keptTarget(reply);
+    if (target) store.reply(id, target);
   }
   handover.keep(COORDINATOR_DRAFTS, () => store.unsent());
   return store;
@@ -206,9 +227,9 @@ export function createDraftStore(): DraftStore {
     },
     unsent: () => {
       const written = Object.entries(drafts).flatMap(([id, draft]): [string, KeptDraft][] => {
-        const { text, attachments } = draft.sending ? joined(draft.sending, draft) : draft;
+        const { text, attachments, reply } = draft.sending ? joined(draft.sending, draft) : draft;
         const files = keptOf(attachments);
-        if (files.length > 0) return [[id, { text, attachments: files }]];
+        if (files.length > 0 || reply) return [[id, { text, attachments: files, ...(reply && { reply }) }]];
         return text !== '' ? [[id, text]] : [];
       });
       return written.length > 0 ? Object.fromEntries(written) : undefined;
@@ -223,6 +244,10 @@ export function createDraftStore(): DraftStore {
       const same =
         next.length === draft.attachments.length && next.every((item, index) => item === draft.attachments[index]);
       if (!same) set(id, { ...draft, attachments: next });
+    },
+    reply: (id, target) => {
+      const draft = get(id);
+      if (draft.reply?.seq !== target?.seq) set(id, { ...draft, reply: target ?? undefined });
     },
     putBack: (id, content) => set(id, withBack(get(id), content)),
     compose: (id) => {
@@ -239,8 +264,8 @@ export function createDraftStore(): DraftStore {
     },
     send: (id, deliver, { blank = false } = {}) => {
       const draft = get(id);
-      if ((!blank && !hasContent(draft)) || sendHold(draft) !== undefined || draft.sending !== null) return;
-      const went: DraftContent = { text: draft.text, attachments: draft.attachments };
+      if ((!blank && !hasContent(draft)) || heldBack(draft)) return;
+      const went: DraftContent = { text: draft.text, attachments: draft.attachments, reply: draft.reply };
       set(id, { text: '', attachments: [], edit: draft.edit + 1, sending: went });
       const sentAfter = clears;
       const answered = (ok: boolean) => {
@@ -254,6 +279,7 @@ export function createDraftStore(): DraftStore {
         result = deliver(
           went.text,
           went.attachments.flatMap((item) => (item.upload ? [item.upload.id] : [])),
+          went.reply,
         );
       } catch {
         // The caller shows what went wrong; here a failure only means the words come back.

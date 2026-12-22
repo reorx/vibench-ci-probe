@@ -4,7 +4,7 @@ import { recapCalls } from '../components/recap.ts';
 import type { SessionImage } from '@vibench/protocol';
 import { and, asc, desc, eq, max, sql } from 'drizzle-orm';
 import { ballSomewhere, hasUnfinishedTasks } from '../clocks/quiet.ts';
-import { askedInAttempt } from '../components/questions.ts';
+import { askedInAttempt, questionRow } from '../components/questions.ts';
 import { assignedWorkerTasks } from '../components/tasks.ts';
 import { parseArtifactId } from '../components/artifacts.ts';
 import { firstSentence } from '../composer/truncate.ts';
@@ -360,6 +360,31 @@ function batchInputs(tx: Tx, coordinatorId: string, batch: number) {
     .all();
 }
 
+function remindProposals(ctx: Ctx, tx: Tx, key: AttemptKey, inputs: ReturnType<typeof batchInputs>, at: string) {
+  const links = inputs
+    .filter((e) => e.kind === 'worker.turn_end')
+    .flatMap((e) => e.links)
+    .filter(
+      (ref) =>
+        /^Q[1-9]\d*$/.test(ref) && questionRow(tx, key.coordinatorId, Number(ref.slice(1)))?.status === 'proposed',
+    );
+  if (!links.length) return;
+  appendEntry(ctx, tx, key.coordinatorId, {
+    at,
+    kind: 'system.event',
+    from: 'system',
+    to: null,
+    expects: 'act',
+    links,
+    content: { event: 'proposal_reminder' },
+    byBatch: null,
+    byAttempt: null,
+    sessionId: null,
+    turn: null,
+    source: null,
+  });
+}
+
 function remindApproval(ctx: Ctx, tx: Tx, key: AttemptKey, inputs: ReturnType<typeof batchInputs>, at: string) {
   const { coordinatorId, batch } = key;
   const versions = new Map<number, string>();
@@ -530,6 +555,7 @@ export function createReports(ctx: Ctx): RouterReports {
       endAttempt(tx, key, { outcome: 'replied', sawTurnEnd: true, reason: null, error: null, at: now });
       finishBatch(tx, key.coordinatorId, key.batch);
       remindApproval(ctx, tx, key, inputs, now);
+      remindProposals(ctx, tx, key, inputs, now);
       setRouterState(ctx, tx, key.coordinatorId, 'idle', null);
       // D245: reference-only entries alongside idle housekeeping do not make it a new decision.
       const substantive = inputs.some(

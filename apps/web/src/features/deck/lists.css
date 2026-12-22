@@ -34,19 +34,48 @@
   color: var(--dk-muted);
 }
 .dk .dk-list-fold[aria-expanded=true] svg { transform: rotate(90deg); }
-.dk .dk-ended-row { position: relative; }
-.dk .dk-ended-row .row .t1 { color: var(--dk-muted); }
-.dk .dk-ended-row .dk-reopen {
+/* A row that can be ended: the link, and a button in the cell under the time (⋯, or 重新打开). It covers the
+   project's name there; the time stays, since it says which one has not moved for days. */
+.dk .dk-act-row { position: relative; }
+.dk .dk-act-row:is(:hover, :has(:focus-visible), .is-open) > .row { background: var(--row-hover); }
+.dk .dk-act-row:is(:hover, :has(:focus-visible), .is-open) > .row .t1 { color: var(--text-1); }
+.dk .dk-act-row:is(:hover, :has(:focus-visible), .is-open, .is-held) > .row .tm > span { visibility: hidden; }
+.dk .dk-act {
   position: absolute;
-  right: 8px;
-  top: 12px;
-  padding: 5px 8px;
-  background: var(--fill);
-  font-size: 13px;
+  right: 12px;
+  bottom: 5px;
+  height: 22px;
+  padding: 0 9px;
+  border: 1px solid var(--line);
   border-radius: 6px;
+  background: var(--bg);
+  color: var(--text-2);
+  font-size: 12.5px;
+  line-height: 20px;
+  white-space: nowrap;
 }
-.dk .dk-ended-row .row { padding-right: 104px; }
+.dk .dk-act:hover:not([aria-disabled=true]) { border-color: var(--conn); color: var(--text-1); }
+.dk .dk-act[aria-disabled=true] { cursor: default; }
+.dk .dk-act.more { display: grid; place-items: center; width: 28px; padding: 0; }
 @media (hover: hover) {
-  .dk .dk-ended-row:not(:hover, :focus-within) .dk-reopen:not(:disabled) { opacity: 0; }
-  .dk .dk-ended-row:not(:hover, :focus-within):not(:has(:disabled)) .row { padding-right: 12px; }
+  .dk .dk-act-row:not(:hover, :has(:focus-visible), .is-open, .is-held) > .dk-act { opacity: 0; }
 }
+/* Nothing hovers (iPad): no ⋯, a Coordinator is ended on its page. 重新打开 is always there. */
+@media (hover: none) {
+  .dk .dk-act.more { display: none; }
+  .dk .dk-act-row.is-ended > .row .tm > span { visibility: hidden; }
+}
+.dk .dk-act-row:is(.is-held, .is-ended) > .row .t1 { color: var(--dk-muted); }
+
+/* What ⋯ opens: the Deck's menu, narrower, and the title menu's End confirmation, placed by Radix. */
+.dk .dk-menu.of-row { width: auto; min-width: 128px; }
+.crd .menu.confirm.at-row { position: relative; width: 340px; }
+.crd .menu.confirm.at-row .cb {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+/* Several things can be cut short, each as dark as the first; only the last line is a step lighter. */
+.crd .menu.confirm.at-row .cb:not(:last-of-type) { font-size: 13.5px; color: var(--text-2); }

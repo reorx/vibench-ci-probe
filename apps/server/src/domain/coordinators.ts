@@ -34,6 +34,7 @@ import type {
   CoordinatorEntryResponse,
   CoordinatorLifecycleResponse,
   CoordinatorListResponse,
+  CoordinatorArtifactAnnotationsResponse,
   CoordinatorMessageInput,
   CoordinatorMessageResponseVNext,
   CoordinatorPreferenceReloadResponse,
@@ -46,6 +47,8 @@ import type {
   CoordinatorRouterModelInput,
   CoordinatorRouterThresholdInput,
   CoordinatorRouterSwitchResponse,
+  CoordinatorSearchInput,
+  CoordinatorSearchResponse,
   CoordinatorSummary,
   CoordinatorThreadPageVNext,
   CoordinatorThreadQuery,
@@ -97,6 +100,7 @@ import {
   entryBlocks,
   entryPreview,
   entryView,
+  searchHitView,
 } from './coordinator-views.ts';
 
 let revision = 0;
@@ -211,6 +215,29 @@ export class CoordinatorService {
     provider?: ClaudeProvider | null,
   ): ReturnType<AgentDirectory['agentCatalog']> {
     return this.options.agentDirectory.agentCatalog(deviceId, userId, provider);
+  }
+
+  /**
+   * The Server knows other models of the device than before: its open Coordinators follow, each with the catalog
+   * of its own Claude login. One that fails is logged. It must neither fail the check that brought the models nor
+   * keep the others from following, since the same models are not announced again.
+   */
+  followCatalog(deviceId: string): void {
+    const { db, logger } = this.options;
+    const open = db
+      .select()
+      .from(crdCoordinators)
+      .where(and(eq(crdCoordinators.deviceId, deviceId), eq(crdCoordinators.status, 'open')))
+      .all();
+    for (const { id, hostTag, createdBy, defaults } of open) {
+      try {
+        const catalog = this.agentCatalog(deviceId, createdBy, defaults.router.provider);
+        const { moved, skipped } = this.coordinators.followCatalog(id, catalog);
+        if (moved.length || skipped.length) this.publishChange(id, hostTag);
+      } catch (error) {
+        logger.error('a Coordinator could not follow the new models', { coordinatorId: id, error: String(error) });
+      }
+    }
   }
 
   async create(
@@ -359,7 +386,7 @@ export class CoordinatorService {
     const found = this.coordinators.tasksWithNotes(id).find((task) => task.n === n);
     if (!found) throw notFound('Task');
     const { coordinatorId: _id, ...task } = found;
-    return { ...task, evidence: this.coordinators.taskEvidence(id).get(n) ?? [] };
+    return task;
   }
 
   markActive(id: string, user: string, idleMs: number): void {
@@ -390,6 +417,19 @@ export class CoordinatorService {
       .map((q) => questionView(q, references));
     if (!entry || !questions.length) throw new Error(`Missing committed Question group answer ${id}/${group}`);
     return { rev: ++revision, questions, entry: entryView(api, entry) };
+  }
+
+  artifactAnnotations(id: string, key: string): CoordinatorArtifactAnnotationsResponse {
+    this.require(id);
+    const annotations = this.coordinators.artifactAnnotations(id, key);
+    if (!annotations) throw notFound('Artifact');
+    return { annotations };
+  }
+
+  artifactFile(id: string, key: string, path: string): ServedFile {
+    const fileId = this.coordinators.artifactFileId(id, key, path);
+    if (!fileId) throw new AppError(404, 'not_found', '文件不存在');
+    return this.file(id, fileId);
   }
 
   /** A file of the Coordinator (an attachment or an Artifact's snapshot), to serve; 404 for another's. */
@@ -425,8 +465,7 @@ export class CoordinatorService {
 
   /** With attachments (upload ids of ownerId): moved into coordinator_files in the same transaction as the words. */
   say(id: string, input: CoordinatorMessageInput, ownerId: string): CoordinatorMessageResponseVNext {
-    const { text, attachments = [], to, via, takenOver, reactivate } = input;
-    const options = { to, via, takenOver, reactivate };
+    const { text, attachments = [], ...options } = input;
     const { db, now } = this.options;
     const { hostTag } = this.require(id);
     const seq = coordinatorCommand(() =>
@@ -504,6 +543,18 @@ export class CoordinatorService {
     if (!entry) throw new AppError(404, 'entry_not_found', 'Thread 条目不存在');
     const start = deckStartMetadata(this.options.db, id);
     return { rev: ++revision, entry: entryView(api, entry, undefined, start), blocks: entryBlocks(api, id, [entry]) };
+  }
+
+  /**
+   * The user's own reading: nothing is left out of it as it is for the Router, what the Workers wrote in their
+   * sessions is in it, and it counts no revision.
+   */
+  search(id: string, input: CoordinatorSearchInput): CoordinatorSearchResponse {
+    this.require(id);
+    const deck = deckStartMetadata(this.options.db, id);
+    const start = deck && { seq: deck.firstSeq, userTextStart: deck.userTextStart };
+    const { hits, totals, before } = searchRequest(() => this.coordinators.search(id, input, 'user', start));
+    return { hits: hits.map(searchHitView), totals, before };
   }
 
   block(id: string, n: number): CoordinatorBlockResponse {
@@ -788,6 +839,15 @@ function coordinatorCommand<T>(run: () => T): T {
       default:
         throw error;
     }
+  }
+}
+
+function searchRequest<T>(run: () => T): T {
+  try {
+    return run();
+  } catch (error) {
+    if (error instanceof RangeError) throw invalidRequest('搜索的条件或位置无效，请重新搜索');
+    throw error;
   }
 }
 

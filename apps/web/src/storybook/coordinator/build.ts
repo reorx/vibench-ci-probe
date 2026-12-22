@@ -9,6 +9,7 @@ import type {
   CoordinatorQuestionAnswerInput,
   CoordinatorQuestionGroupAnswerInput,
   CoordinatorOverviewCard,
+  CoordinatorRef,
   CoordinatorRecap,
   CoordinatorSummary,
   CoordinatorTaskVNext,
@@ -87,6 +88,23 @@ export function userSays(seq: number, at: string, text: string, inBatch: number 
     { kind: 'user.message', content: { text } },
     { from: 'user', to: 'router', expects: 'reply', placement: placed({ inBatch }) },
   );
+}
+
+/** The user's words with what they point at: each kept, a target linked once. */
+export function userPoints(said: CoordinatorEntryVNext, refs: CoordinatorRef[]): CoordinatorEntryVNext {
+  if (said.kind !== 'user.message' || refs.length === 0) return said;
+  return { ...said, content: { ...said.content, refs }, links: [...new Set(refs.map((ref) => ref.to))] };
+}
+
+/** The user's words replying to the message at `to`. */
+export function userReplies(
+  seq: number,
+  at: string,
+  text: string,
+  to: number,
+  inBatch: number | null = null,
+): CoordinatorEntryVNext {
+  return userPoints(userSays(seq, at, text, inBatch), [{ to: `E:${to}` }]);
 }
 
 /**
@@ -192,6 +210,7 @@ export function question(n: number, words: string, fields: Partial<CoordinatorQu
     sources: [],
     materials: [],
     links: [],
+    proposedEntry: null,
     askedEntry: 1,
     status: 'open',
     statusSince: at,
@@ -448,6 +467,7 @@ export function artifact(n: number, title: string, fields: Partial<CoordinatorAr
     turn: 1,
     version: 1,
     clearedAt: null,
+    files: [],
     turnEndEntry: null,
     entry: n,
     path: `/Users/me/code/vibench/design/${name}`,
@@ -486,6 +506,7 @@ export function task(
     createdBy: 'router',
     createdEntry: 1,
     approvalEntry: null,
+    approval: fields.status === 'done' ? { kind: 'coordinator', by: null, staleSince: null } : null,
     droppedReason: null,
     createdAt: at,
     updatedAt: at,
@@ -541,6 +562,7 @@ export function worker(
     independentCheck: false,
     fullContext: false,
     pinnedAt: null,
+    archivedAt: null,
     color: null,
     contextSwitch: fields.fullContext ? { tokens: 400000, cacheTokens: 30000 } : null,
     canWriteTasks: false,

@@ -56,6 +56,8 @@ export interface Limits {
   truncate: number;
   batch: number;
   artifactMaxBytes: number;
+  artifactBundleMaxBytes: number;
+  artifactBundleMaxFiles: number;
   artifactReadMs: number;
   mentionLimit: number;
   attachmentRetryMs: number;
@@ -93,7 +95,15 @@ export interface Limits {
  */
 export const MAX_SPAN_MS = 100 * 365.25 * 24 * 60 * 60 * 1000;
 
-const WHOLE = ['contextLimit', 'advisorCacheContextLimit', 'briefRecentEntries', 'briefBudgetChars', 'workerFailureCap'] as const;
+const WHOLE = [
+  'artifactBundleMaxBytes',
+  'artifactBundleMaxFiles',
+  'contextLimit',
+  'advisorCacheContextLimit',
+  'briefRecentEntries',
+  'briefBudgetChars',
+  'workerFailureCap',
+] as const;
 const SPANS = [
   'routerTurnTimeoutMs',
   'uncertainGraceMs',
@@ -192,6 +202,8 @@ export function makeCtx(host: CoordinatorsHost): Omit<Ctx, 'kick' | 'changed' | 
       truncate: host.truncateLimit ?? DEFAULTS.truncateLimit,
       batch: host.batchLimit ?? DEFAULTS.batchLimit,
       artifactMaxBytes: host.artifactMaxBytes ?? DEFAULTS.artifactMaxBytes,
+      artifactBundleMaxBytes: host.artifactBundleMaxBytes ?? DEFAULTS.artifactBundleMaxBytes,
+      artifactBundleMaxFiles: host.artifactBundleMaxFiles ?? DEFAULTS.artifactBundleMaxFiles,
       artifactReadMs: host.artifactReadMs ?? DEFAULTS.artifactReadMs,
       mentionLimit: host.mentionLimit ?? DEFAULTS.mentionLimit,
       attachmentRetryMs: host.attachmentRetryMs ?? DEFAULTS.attachmentRetryMs,
@@ -232,4 +244,9 @@ export function makeCtx(host: CoordinatorsHost): Omit<Ctx, 'kick' | 'changed' | 
 
 export function coordinatorRow(tx: Tx, id: string): CoordinatorRow | undefined {
   return tx.select().from(crdCoordinators).where(eq(crdCoordinators.id, id)).get();
+}
+
+/** Every Coordinator of the same project, this one and the ended ones too: those with the host's same mark. */
+export function sameProject(tx: Tx, coordinator: Pick<CoordinatorRow, 'hostTag'>): CoordinatorRow[] {
+  return tx.select().from(crdCoordinators).where(eq(crdCoordinators.hostTag, coordinator.hostTag)).all();
 }

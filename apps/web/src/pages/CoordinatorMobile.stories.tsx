@@ -411,6 +411,27 @@ function longFlagWorld() {
   return world;
 }
 
+/** 「收起」 stands beside the title only: the words below use the card's whole width, also while they scroll under it. */
+function flagFills(collapse: HTMLElement) {
+  const card = document.querySelector<HTMLElement>('.mob-flag')!;
+  const title = card.querySelector('strong')!;
+  const outer = card.getBoundingClientRect();
+  for (const words of card.querySelectorAll('p')) {
+    const inner = words.getBoundingClientRect();
+    expect(outer.right - inner.right).toBeCloseTo(inner.left - outer.left, 0);
+  }
+  const line = parseFloat(getComputedStyle(title).lineHeight);
+  expect(title.getBoundingClientRect().height).toBeGreaterThan(line * 1.5);
+  expect(title.getBoundingClientRect().right).toBeLessThanOrEqual(collapse.getBoundingClientRect().left);
+  const scroller = card.closest('.mob-actions')!;
+  scroller.scrollTop = scroller.scrollHeight;
+  expect(scroller.scrollTop).toBeGreaterThan(0);
+  for (const element of [title, collapse]) {
+    const { left, top, width, height } = element.getBoundingClientRect();
+    expect(element.contains(document.elementFromPoint(left + width / 2, top + height / 2))).toBe(true);
+  }
+}
+
 export const CollapseFlag: Story = {
   name: '收起长 Flag 后草稿和待办仍在，能从摘要重新打开',
   parameters: { url: paths.coordinator('search'), world: longFlagWorld() },
@@ -424,6 +445,7 @@ export const CollapseFlag: Story = {
     await body.findByText(/尚未解除/);
     expect(storyRouter.current!.state.location.search).toBe('?flag=2');
     inView(draft);
+    flagFills(await button('收起 F2 详情'));
     await userEvent.click(await button('收起 F2 详情'));
     await waitFor(() => expect(document.querySelector('.mob-flag')).toBeNull());
     expect(storyRouter.current!.state.location.search).toBe('');

@@ -72,6 +72,7 @@ Coordinator（新版）从 `/` 进入，Signal Box（旧版）从 `/v1` 进入�
 
 **界面**
 
+- **本机页面要能在 `http://<局域网 IP>` 上用**：那里不是安全上下文，没有 `crypto.randomUUID`、`crypto.subtle`、`navigator.clipboard`、`navigator.serviceWorker` 和 Web Push，dev 和 live 平时的地址上都有，写错了看不出来。复制用 `lib/copy-text.ts` 的 `copyText`（失败时说 `COPY_FAILED`），页面里的本地 id 用 `lib/local-id.ts`，其余接口先判空。`test/insecure-context.test.ts` 和同名的 `.tsx` 守着。
 - **顶栏只认面包屑**：除登录页和 Workbench 外都用 `TopBar({ crumbs, … })`，页面只给面包屑；顶栏不放返回键、状态牌和页面的操作。Signal Box 页右边固定放 ＋（新建 Issue，新建 Issue 页除外，按地址认）：由 `TopBar` 画（`features/issue-form/NewIssueButton.tsx`），默认是面包屑里标了 `project` 的那个项目，没有就按 `lib/quick-issue.ts` 的 `quickProject` 选，见 `kb/docs/web/workbench.md`「从顶栏新建」。新建 Issue 的项目只在 `ProjectPicker` 里选，它不抢输入框的焦点（iOS 的键盘不收），别换成 `<select>` 或挂到 body 的弹出层。
 - **连接和推送通道的提示只由 `app/ConnectionSignals.tsx` 画**，页面不自己挂横条；什么时候说哪一条在 `lib/connection-signal.ts`。提示不占高度。没有 `TopBar` 的页面如果栏头超过一行，根元素加 `data-tall-headers`，别让浮层盖住栏头按钮。改之前读 `kb/docs/web/hosted.md`「连接状态」。
 - **滚动位置由 `AppLayout` 的 `<ScrollRestoration />` 管**（必须在 `<Outlet />` 之前），页面不自己补「打开时回到顶部」，页面内换地址不想回顶部时加 `preventScrollReset`。Workbench、Issue 页和会话页滚自己的容器，不滚 window。Issue 栏的滚动和展开用 `app/entry-memory.ts` 的 `useEntryScroll`、`useEntryState` 按历史记录项记住，后退时恢复；新加的折叠想后退时保留，就用 `useEntryState`，name 带上它显示的东西的 id（`useEntryScroll` 要写在量容器的 hook 之前，layout effect 按声明顺序执行）；常驻的窗口（dock）用 `EntryMemoryOff` 包住。
@@ -86,7 +87,7 @@ Coordinator（新版）从 `/` 进入，Signal Box（旧版）从 `/v1` 进入�
 - **导出的网页是单独打包的模板**：`features/work-report/export/page.tsx` 由 `build/work-report-template.ts` 打成内联脚本和样式的 `export/work-report.html`，导出时只往唯一的 JSON 占位里填公开数据。它带进去的只能是 `features/work-report/` 和 `lib/work-report/` 这类只收数据的模块，不能引 API client、路由、登录这些运行时模块；改 `features/work-report/` 或模板构建都要过 `pnpm test:build test/build/work-report-export.test.ts`（断网打开、记号不外泄、`</script>` 标题、横竖图一致，Chromium 和 WebKit）。
 - **`@codemirror/commands` 钉在 6.11.1，带一处补丁**（根目录 `patches/README.md`：改了哪里、为什么、升级时怎么判断还要不要）。会话提示词编辑器靠它在撤销时把标签放回原处；提示词页的模板编辑器用的是同一份。不要把版本放宽成范围。改 `features/prompt-text/codemirror/tags.ts` 之前读 `kb/docs/web/workbench.md`「会话提示词编辑器」里的「编辑器的撤销」，改完跑一次大的随机序列检查：`PROMPT_UNDO_SEEDS=2000 PROMPT_UNDO_STEPS=40 pnpm test test/prompt-undo-model.test.ts`（约一分钟）。
 - **编辑器里的值另有来源（表单字段写进标签、不进撤销记录的外部改写），先写清撤销语义再写代码**：撤销、重做在外部改写前后各该得到什么，写进计划或 `workbench.md`，做成 `prompt-undo-model.test.ts` 那样的模型检查，随机序列逐步对照全文、标签范围和发出的值；标签范围和当时的值记进撤销历史，不靠位置换算和边界规则推。只按审阅给的反例逐个补，每轮都会冒出新反例（Goal 标签审了四轮，`kb/notes/2026-11-23-goal-tag-undo-rework.md`）。
-- 批注库 `@recogito/text-annotator` 的样式表没有加载，需要的几条规则在 `src/index.css`；库的实例只在 `features/plan-review/annotation-library.ts`，升级后用 `STORIES=PlanReviewPage pnpm test:stories` 检查审阅页，再手动试选区和批注。
+- 批注库 `@recogito/text-annotator` 的样式表没有加载，需要的几条规则在 `src/index.css`；库的实例只在 `features/plan-review/annotation-library.ts`（plan 审阅，库的脾气写在这里）和 `features/coordinator/annotation-marks.ts`（Artifact 的批注），升级后用 `STORIES=PlanReviewPage,CoordinatorAnnotations pnpm test:stories` 检查，再手动试选区和批注，手机上的用真机。
 - Issue 栏里会话列表那块的 region 名是「Issue 的会话」，「会话」是会话栏的；测试里找部件时别弄混。
 
 ## 文档
@@ -95,7 +96,7 @@ Coordinator（新版）从 `/` 进入，Signal Box（旧版）从 `/v1` 进入�
 - `kb/docs/web/data.md` — 改缓存的写入、时间线的分页和重连补齐、回合号、Coordinator 页面的读取和补读、接口版本闸门或刷新前的草稿交接之前读。
 - `kb/docs/web/workbench.md` — 改 Workbench、Issue 页（桌面两栏和手机）、会话页、Issue 栏、会话列表、会话栏、会话的按钮和启动结果、等额度、新建会话、Issue 的草稿和设置页、提问或 plan 审阅之前读。
 - `kb/docs/web/follow-ups.md` — 改 Issue 表单的初始会话（规划、设计、默认）或后续会话（执行、Code Review、验证、合并）、验证结论、Code Review 报告、验证记录和 Code Review 记录，或本机页面的文件查看（产物、报告、证据）之前读。
-- `kb/docs/web/agent-config.md` — 改 Agent 选择组件、preset、各处的默认 Agent、会话配置的显示、Claude 运行方式或提示词页的 Side Agent 和接力默认 Agent 之前读。
+- `kb/docs/web/agent-config.md` — 改 Agent 选择组件、模型页面、preset、各处的默认 Agent、会话配置的显示、Claude 运行方式或提示词页的 Side Agent 和接力默认 Agent 之前读。
 - `kb/docs/web/devices-and-worktrees.md` — 改设备页（含进程块和变化曲线）、选运行设备、从主设备取代码的确认、推回的分支、worktree 那块、合并或结束前没合并的确认之前读。
 - `kb/docs/web/home-and-projects.md` — 改顶栏和面包屑、滚动位置、主题、首页、存储页、项目列表或看板之前读。
 - `kb/docs/web/prompts.md` — 改提示词页或会话模板之前读。

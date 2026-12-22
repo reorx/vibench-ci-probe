@@ -3,13 +3,23 @@
 // (pnpm install, Web, the two Bun compiles) are fakes from release-fixture.ts and codesign is
 // deploy/test/fake-codesign; the real build runs by hand (`pnpm release build`), never in daily tests.
 import assert from 'node:assert/strict';
+import './cut.test.ts';
 import './stable.test.ts';
+import './stable-steps.test.ts';
+import './release-ci.test.ts';
+import './release-network.test.ts';
+import './release-settings.test.ts';
+import './release-stages.test.ts';
+import './release-tag.test.ts';
+import './release-workflow.test.ts';
+import './switch-app.test.ts';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { test } from 'node:test';
+import { sourceNote } from '../release/notices.ts';
 import { buildRelease, type BuildOptions } from '../release/build.ts';
 import {
   compareSemver,
@@ -90,7 +100,6 @@ test('build.json lists every file of the package with its SHA-256, the commit an
     'the Server is in bin/vibench; only the migrations stay on disk (server-on-bun B6 C)',
   );
   assert.ok(files.includes('web/index.html'));
-  assert.ok(readFileSync(join(root, 'SOURCE.md'), 'utf8').includes('/tree/' + sha));
   for (const dependency of ['fixture-cli', 'fixture-dispatcher', 'fixture-font', 'fixture-web'])
     assert.ok(readFileSync(join(root, 'THIRD_PARTY_NOTICES.md'), 'utf8').includes(dependency));
   // An old version's `vibench upgrade` runs a version's db-tools with its Node whenever node/ is there.
@@ -387,6 +396,45 @@ test('verify unpacks, checks every file and signature, and runs the smoke and bo
   assert.equal(report.files, 12);
 });
 
+test('the source note names a commit only for a public tag; other builds point at the public tags', async (t) => {
+  const { repo, sha, git } = fixtureRepo(t);
+  // A public snapshot: its last line names the private commit it was made from (scripts/public-snapshot).
+  const snapshot = git('commit-tree', 'HEAD^{tree}', '-m', 'Vibench 快照 2026-12-22\n\n说明\n\nSnapshot-Of: ' + sha);
+  const mentioned = git('commit-tree', 'HEAD^{tree}', '-m', '说明\n\nSnapshot-Of: ' + sha + '\n\n后面还有字');
+  const home = 'https://github.com/reorx/vibench/tags\n';
+  const note = (commit: string) => sourceNote(repo, commit);
+
+  assert.ok(note(sha).startsWith(home));
+  assert.ok(note(snapshot).startsWith(home), 'made, but not known to be published');
+  git('tag', 'v0.21.0', sha);
+  assert.ok(note(sha).startsWith(home), 'a tag of the same name on a private commit');
+  git('tag', '-f', 'v0.21.0', mentioned);
+  assert.ok(note(mentioned).startsWith(home));
+  git('tag', '-f', 'snapshot', snapshot);
+  assert.ok(note(snapshot).startsWith(home), 'some other tag');
+  git('tag', '-f', '-a', 'v0.21.0', '-m', 'annotated', snapshot);
+  assert.equal(note(snapshot), 'https://github.com/reorx/vibench/tree/' + snapshot + '\n');
+
+  // What the packages carry, in the file and in `vibench licenses`.
+  for (const [ref, version] of [
+    [sha, '0.21.0-local.1'],
+    ['v0.21.0', '0.21.0'],
+  ]) {
+    const steps = fakeSteps();
+    const binaries = steps.binaries;
+    let licenses = '';
+    steps.binaries = (source, testBreak, notices) => {
+      binaries(source, testBreak, notices);
+      licenses = readFileSync(join(source, 'apps/cli/src/licenses.ts'), 'utf8');
+    };
+    const { archive } = await build(t, repo, { ref, version }, steps);
+    const expected = note(ref);
+    assert.equal(readFileSync(join(unpack(t, archive), 'SOURCE.md'), 'utf8'), expected);
+    assert.ok(licenses.startsWith('export default ' + JSON.stringify(expected).slice(0, -1)), licenses);
+    assert.doesNotMatch(expected + licenses, new RegExp(sha));
+  }
+});
+
 test('verify refuses a tar that does not match release.json, a changed, extra or missing file', async (t) => {
   const { repo } = fixtureRepo(t);
   const result = await build(t, repo, { version: '0.16.0-local.1' }, fakeSteps({ smoke: false }));
@@ -504,6 +552,8 @@ test(
     const info = plist(join(app, 'Contents/Info.plist'));
     assert.equal(info.CFBundleIdentifier, 'dev.vibench.host');
     assert.equal(info.LSUIElement, true);
+    assert.equal(info.LSMinimumSystemVersion, '15.0');
+    assert.match(execFileSync('vtool', ['-show-build', program], { encoding: 'utf8' }), /^\s*minos 15\.0$/m);
     assert.ok(statSync(join(app, 'Contents/Resources', info.CFBundleIconFile)).size > 0);
     for (const lang of ['en', 'zh-Hans']) {
       const strings = plist(join(app, 'Contents/Resources', lang + '.lproj/InfoPlist.strings'));

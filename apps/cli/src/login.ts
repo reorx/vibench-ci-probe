@@ -122,8 +122,13 @@ function loopbackUrl(url: string): boolean {
   );
 }
 
+/** First what is asked for, and that it is not the web's login: people look for their password here. */
 function showAuthorization(pending: CliAuthorizationResponse, server: string): void {
-  const lines = [`验证码：${pending.userCode}`];
+  const lines = [
+    '为这个终端申请访问 Vibench 的权限，供终端里的 Agent 或脚本使用，要在 Vibench 网页上批准。',
+    '这里不用输入用户名和密码。网页的登录密码忘了，在装 Vibench 的那台 Mac 上运行 vibench user <用户名> 重设。',
+    `验证码：${pending.userCode}`,
+  ];
   const local = loopbackUrl(server);
   const { localUrl, hostedUrl } = pending;
   if (local && localUrl) lines.push(`本机浏览器：${localUrl}`);

@@ -3,6 +3,7 @@ import { storedId } from './coordinator-artifacts.ts';
 import { mergeRestarts, restartWords, type ThreadRestart, workerOf } from './coordinator-restart.ts';
 import { providerErrorWords, SIGNAL_BOX_AGENTS } from './device-error.ts';
 import { type IssueCall, issueCall, workerCallLine } from './coordinator-issue-card.ts';
+import { modelsChangedLines } from './coordinator-models.ts';
 import type { WorkerView } from './coordinator-view.ts';
 import { formatSpan } from './format.ts';
 import { startErrorReason } from './labels.ts';
@@ -201,6 +202,9 @@ function workerWrites(entries: readonly ThreadEntry[], current: WorkerProgress) 
   return { writes, grouped, live };
 }
 
+/** A Worker's calls without a row of their own: the reply of their turn has them as tags. */
+export const TAGGED_CALLS = new Set(['submit_artifact', 'propose_questions']);
+
 export function threadView(
   source: readonly ThreadEntry[],
   blocks: readonly BlockRef[],
@@ -241,8 +245,9 @@ export function threadView(
     if (grouped.has(original.seq)) continue;
     const group = writes.get(original.seq);
     const entry = group ? { ...original, writes: group } : original;
-    // A Worker submitting an Artifact has no row of its own (D271): its reply's row shows what the turn submitted.
-    if (entry.kind === 'worker.call' && entry.content.tool === 'submit_artifact') continue;
+    // A Worker submitting an Artifact or proposing Questions has no row of its own (D271): its reply shows what
+    // the turn submitted and proposed.
+    if (entry.kind === 'worker.call' && TAGGED_CALLS.has(entry.content.tool)) continue;
     // The user's talk with a Worker in its session and the turns only it caused: the first words stand for it all.
     if (talkedInSession(entry)) {
       if (entry.kind !== 'user.message' || entry.to === null) continue;
@@ -583,8 +588,9 @@ export function canCancel(entry: ThreadEntry): boolean {
   return held !== null;
 }
 
-export function cancelledLine(count: number): string {
-  return `已取消 ${count} 条消息`;
+/** `back`: how many annotations of theirs are among those not sent again (lib/coordinator-annotations.ts takenBack). */
+export function cancelledLine(count: number, back = 0): string {
+  return `已取消 ${count} 条消息${back > 0 ? `，${back} 条批注放回「没发」` : ''}`;
 }
 
 /** The row that stands for a talk with a Worker in its session. */
@@ -932,6 +938,8 @@ export function systemWords(entry: ThreadEntry, retried = false, switchPending: 
   switch (content.event) {
     case 'preference_changed':
       return content.dropped.length ? `配置已更新，取消了这些改动：${overrideNames(content.dropped)}` : '配置已更新';
+    case 'models_changed':
+      return modelsChangedLines(content).join('\n');
     case 'coordinator_ended':
       return content.cause === 'system_upgrade'
         ? '系统升级，这个 Coordinator 已结束，可以 Reopen'
@@ -1011,6 +1019,8 @@ export function systemWords(entry: ThreadEntry, retried = false, switchPending: 
       return `你请求打断 ${content.worker}`;
     case 'questions_cancelled':
       return `你直接对 ${content.worker} 说了话，替它问的 ${content.questions.join('、')} 已取消`;
+    case 'proposal_reminder':
+      return `Worker 提的 ${entry.links.join('、')} 还没发给你，已提醒 Coordinator 处理`;
     case 'attachment_delivery_failed':
       // Its entry's seq is shown nowhere on the page: the file names the words, under which the same file stands.
       return `${content.file ? `${content.file} ` : '附件'}没能放到设备上，${content.worker ? `给 ${content.worker} 的` : '带着它的'}那句话没有送出`;
@@ -1035,10 +1045,11 @@ export function systemDetail(entry: ThreadEntry): string[] {
  * A system record whose line carries words the Router was told, a due reminder's, or says which Worker's
  * process stopped or came back and what it lost: the line wraps rather than ending in an ellipsis, since how
  * much of one line a row shows depends on its width, and the words cut off can turn the meaning around
- * (review B4).
+ * (review B4). So does the one that the models changed, a line for each alias.
  */
 export function systemWraps(entry: ThreadEntry): boolean {
-  return entry.kind === 'system.event' && ['reminder_due', 'ended', 'recovered'].includes(entry.content.event);
+  const wrapping = ['reminder_due', 'ended', 'recovered', 'models_changed'];
+  return entry.kind === 'system.event' && wrapping.includes(entry.content.event);
 }
 
 /** At most one line that is not blank. */

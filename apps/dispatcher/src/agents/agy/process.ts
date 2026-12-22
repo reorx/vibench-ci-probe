@@ -19,6 +19,8 @@ export interface AgyProcessOptions {
   /** An HTTP(S) proxy URL; `none` or unset: agy connects directly, whatever proxy the dispatcher has itself. */
   proxy?: string;
   record?: RecordProcess;
+  /** Where the latest version is published; tests give their own. */
+  releases?: string;
 }
 
 /** The environment of an agy process. inherited is for tests: the dispatcher's own, cleaned (environment.ts). */

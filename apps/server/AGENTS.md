@@ -21,7 +21,7 @@ Web 的 API、全部数据、全部业务逻辑。Hono + SQLite（`node:sqlite`�
 | `pnpm typecheck` | 类型检查。 |
 | `pnpm db:generate` | 改了 `src/db/schema.ts` 之后生成迁移。主 checkout 里不要直接运行，先读「迁移」。 |
 | `pnpm migration:drill <库> <目录>` | 在库的拷贝上演练待执行的迁移（`VACUUM INTO` 拷进目录，照 Server 打开它），打印耗时、大小、各迁移 `vibench:logs` 改了几行、外键和完整性检查、每张表的行数变化。不碰原库。 |
-| `pnpm dev` / `pnpm start` | 单独运行（前者改动后自动重启）。先 `cp .env.example .env`，至少填 `VIBENCH_DISPATCHER_SECRET`；再 `pnpm user:set <用户名>` 创建用户或改密码，密码在终端里输入，至少 8 位。全部配置项在 `src/config.ts`。 |
+| `pnpm dev` / `pnpm start` | 单独运行（前者改动后自动重启）。先 `cp .env.example .env`，至少填 `VIBENCH_DISPATCHER_SECRET`；再 `pnpm user:set <用户名>` 创建用户或改密码（加 `--rename` 可给已有的用户改名，`--show` 查看用户名），密码在终端里输入，至少 8 位。全部配置项在 `src/config.ts`。 |
 
 安装版的 Server 编在 `bin/vibench` 里（`apps/cli/src/entries.ts` 的隐藏入口），由 `vibench service-run server` 以 `__server` 启动，只给环境变量，不读 `.env`。它多出的变量（`VIBENCH_AGENT_KEY`、`VIBENCH_VERSION`、`VIBENCH_RESOURCE_DIR`、`VIBENCH_MIGRATION_BACKUP`、`VIBENCH_DEVICE_BIND`）和给 `vibench`、构建用的两个入口（`src/cli/db-tools.ts`、`src/cli/smoke.ts`）见实现说明「启动与安装版」。`src/cli/` 下由 `bin/vibench __server-cli` 运行的脚本（`entries.ts` 的 `SERVER_SCRIPTS`）改名、改参数或改成只在 `import.meta.main` 时运行，要同时改 `entries.ts`。
 
@@ -75,9 +75,10 @@ Web 的 API、全部数据、全部业务逻辑。Hono + SQLite（`node:sqlite`�
 - Signal Box 以后只给主流程加测试。
 
 - **新开的 `node:http` 监听器包一层 `http/end-after-drain.ts` 的 `endAfterDrain`**：Bun 在 `end()` 时就开始计 keep-alive 计时，到时断开，整块交出的大正文给慢的客户端会被截断。大文件的响应用流（例子 `http/binary-download.ts`），不整块读进内存。流在第一次读时才打开文件、没读完被丢下也要关得上：Bun 回收没关的 `FileHandle` 时抛未捕获的错误，Server 直接退出（一次 HEAD 就触发过，rl-p5-dl2）。
-- **`ws` 一律从 `ws-npm` 引入**（npm 的 `ws` 的包别名），不从 `ws`：Bun 把 `ws` 换成自己的实现，`maxPayload`、`handshakeTimeout`、`createConnection` 不生效，超长的帧照收（server-on-bun B12、M5）。测试里的假中转、假 Dispatcher 和 `vi.mock` 同样用 `ws-npm`。
-- **关库之后这个文件还要被别人用（拷走、交给别的进程、删目录），关之前切 `PRAGMA journal_mode = DELETE`**：Bun 的 `close()` 在还有预编译语句（drizzle 会留着）时推迟到垃圾回收，在那之前 `-wal`、`-shm` 留着、WAL 不写回主文件，回收那一刻删文件，同时开这个库的别的进程偶发 `database is locked` 或 `unable to open database file`。只用在这个连接独占的库上（测试建的库、快照、迁移演练的副本）；正在运行的 Server 的库切不了，退回 `PRAGMA wal_checkpoint(TRUNCATE)`（例子 `db/tools.ts` 的 `clearDeviceToken`）。切成 `DELETE` 的库再用 `openDatabase` 打开会切回 WAL，那一步要独占（server-on-bun M4）。
-- **只读开库用 `db/client.ts` 的 `openDatabaseReadOnly`**，不直接 `new DatabaseSync(path, { readOnly: true })`：Bun 只读打不开没有 `-wal` 的 WAL 库，Node 关好的库、刚切成 WAL 又关掉的库都是这样（M15）。
+- **产品代码不用 `spawnSync`、`execSync`、`execFileSync`**（`src/cli/` 除外）：同步等待会堵住 Server 的主线程。Bun 1.4.2 上它还偶尔不返回，占满一个核，自己的超时也救不了（1.4.3 起已修，规则照旧）。用异步的 `execFile`，时限用 JS 侧的定时器，例子 `relay/machine.ts`。由 `test/no-sync-spawn.test.ts` 检查，原因见 `kb/plans/2026-12-22-spawnsync-hang.md`。
+- **`ws` 一律从 `ws-npm` 引入**（npm 的 `ws` 的包别名），不从 `ws`：Bun 把 `ws` 换成自己的实现，`maxPayload`、`handshakeTimeout`、`createConnection` 不生效，超长的帧照收（server-on-bun B12、M5，1.4.2 及以前实测）。1.4.4 重写了自带的 `ws`，发布说明说这几项已生效，没有重测，规则照旧。测试里的假中转、假 Dispatcher 和 `vi.mock` 同样用 `ws-npm`。
+- **关库之后这个文件还要被别人用（拷走、交给别的进程、删目录），关之前切 `PRAGMA journal_mode = DELETE`**：WAL 库关好后没有 `-wal`，别人直接只读打不开（见下一条）。Bun 1.4.4 起 `node:sqlite` 的 `close()` 当场关好；之前在还有预编译语句（drizzle 会留着）时推迟到垃圾回收，回收那一刻才写回主文件、删 `-wal` 和 `-shm`，同时开这个库的别的进程偶发 `database is locked`。只用在这个连接独占的库上（测试建的库、快照、迁移演练的副本）；正在运行的 Server 的库切不了，退回 `PRAGMA wal_checkpoint(TRUNCATE)`（例子 `db/tools.ts` 的 `clearDeviceToken`）。切成 `DELETE` 的库再用 `openDatabase` 打开会切回 WAL，那一步要独占（server-on-bun M4）。
+- **只读开库用 `db/client.ts` 的 `openDatabaseReadOnly`**，不直接 `new DatabaseSync(path, { readOnly: true })`：Bun 只读打不开没有 `-wal` 的 WAL 库，Server 停下后的库、刚切成 WAL 又关掉的库都是这样（M15）。测试和 `src/cli/` 的脚本也一样：Bun 1.4.4 之前关库常常留下 `-wal`，直接只读打开碰巧能用，现在必定失败。
 - **只用可以直接擦除的 TypeScript 语法**（不用构造函数参数属性、enum）：Node 直接运行 `.ts` 文件，`tsconfig.json` 的 `erasableSyntaxOnly` 会检查。
 - **假 Dispatcher 不靠等待**：要命令在途用 `hold()`（检查完 `release()`），要超时之后的结果用 `timeOut()` 或 `release(timedOut(name))`，Server 拿到的和真的超时一样，不用等满 500 ms 的命令超时。`ignore()` 只留给测超时本身和手动回复的用例。
 - **会话都在设备上，测试这样写**：`sessions.*` 开在假设备上的会话，它的 runner 收到的 `session.start`、`session.send` 等（设备内部的调用，不上线，类型在 `@vibench/sessions`；假 Dispatcher 用 `ScriptedName`、`ScriptedOf` 同时认线上的命令和它们）进 `commands`、走同一套脚本（`on`、`hold`、`replyWith`），`emit` 交给设备上的会话包，`waitForAck` 等的是副本和事件被确认。往一条会话塞事件只用 `emit` 或 `deliver`；不在设备上的会话 `deliver` 直接报错，线上没有 `event` 了（网关收到当作不合协议）。`send` 只写线上，留给测网关本身。`session.*` 的示例消息在 `packages/sessions/fixtures/`，`test/support/fixtures.ts` 先找协议包再找它。同一个测试里同一个设备 ID 是同一台机器（连接换了、Server 换了，会话还在）；要「Dispatcher 进程重启过」传 `restarted: true`，设备的定时器用 `dispatcher.tick(...)`。
@@ -98,6 +99,7 @@ Server 启动时执行 `drizzle/` 下还没执行过的迁移（`src/db/client.t
 - 在 git worktree 里可以直接 `pnpm db:generate`：dev 组的 Server 运行的是主 checkout。
 - **表的定义来自三个文件**：`drizzle.config.ts` 的 `schema` 同时列出 Server 的 `src/db/schema.ts`、会话包的代理的 `../../packages/sessions/src/remote/schema.ts`（`as_replica_*`、`as_commands`、`as_device_stores`；设备库的表在 Dispatcher，见会话包的 `AGENTS.md`）和 Coordinator 包的 `../../packages/coordinator/src/schema.ts`（`crd_`）。对拷贝生成时，临时配置的 `schema` 也列出这三个文件的绝对路径，避免 drizzle-kit 将包的表视为删除。Coordinator 的 `crd_workers.tasks_after` 记录最近一次重新启用的 entry，旧行是 NULL，保留原有分配的语义。包的表在各自的包里改，迁移在这里生成，`test/sessions-schema.test.ts` 核对 K23。
 - drizzle-kit 生成的 SQL 要读一遍，它可能多出没用的语句、漏掉索引的变化。重建表的迁移里 `INSERT INTO __new_… SELECT` 要列全旧表的每一列。
+- **最低的 SQLite 是 3.43.2**（macOS 15 自带，Bun 用系统的），本机的更新，写错了在本机照样能跑。聚合函数里不写 `ORDER BY`（3.44 才有），用先排好序的子查询，要分组就用帧写全的窗口函数。`test/migration-sql.test.ts` 扫两个包的迁移，只认得它列出的写法。
 - 要搬数据的迁移，在生成的语句后面手工加 SQL，用 `--> statement-breakpoint` 隔开每一条。例子是 `drizzle/20260930144657_plan_as_issue_item`：建表之后把时间线上已有的 plan 回填成 item 和版本，id 在 SQL 里生成（`'ii_' || upper(hex(randomblob(13)))`）。搬完用 CHECK 表核对行数、对不上就整个撤销的例子是 `drizzle/20261110022655_file_layer` 和手写的 `drizzle/20261110044802_submissions`。
 - 回填的每一种情况在 `test/migration.test.ts` 里写测试；迁移在 live 执行过之后删掉这些回填测试，那里只常留迁移机制本身的测试。
 

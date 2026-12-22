@@ -185,12 +185,12 @@ describe('the tools', () => {
 
   it('list: one line each, the way to earlier entries only when there are more', () => {
     const line = { seq: 4, kind: 'user.message', from: 'user', text: 'hi' };
-    expect(composeRouterList({ what: 'entries', lines: [line], earlier: null }).split('\n')).toEqual([
+    expect(composeRouterList({ what: 'entries', of: { reader: 'router' }, lines: [line], earlier: null }).split('\n')).toEqual([
       expect.stringContaining('E:12'),
       '4 USER: hi',
     ]);
-    expect(composeRouterList({ what: 'entries', lines: [line], earlier: 'E:4' }).split('\n')).toHaveLength(3);
-    expect(composeRouterList({ what: 'entries', lines: [], earlier: null })).not.toBe('');
+    expect(composeRouterList({ what: 'entries', of: { reader: 'router' }, lines: [line], earlier: 'E:4' }).split('\n')).toHaveLength(3);
+    expect(composeRouterList({ what: 'entries', of: { reader: 'router' }, lines: [], earlier: null })).not.toBe('');
     expect(
       composeRouterList({
         what: 'decisions',
@@ -302,15 +302,37 @@ it('reserves planning for plan Workers and decomposition for those with Task wri
   }
 });
 
-it('gives every Worker the file rule and only the relevant role its screenshot instructions', () => {
-  for (const role of [null, 'advisor', 'design', 'plan', 'execute', 'verify', 'review']) {
-    const worker = { name: 'helper', role, ...workerRoleDefinition(role) };
+it('gives every Worker the file rule and its screenshot instructions by behavior, whatever its role is called', () => {
+  const own = 'Look at the page once.';
+  const configured = (role: string, behavior: { readOnly?: boolean; independentCheck?: boolean } = {}) => ({
+    name: 'helper',
+    role,
+    roleDescription: 'General work.',
+    roleInstructions: own,
+    canWriteTasks: false,
+    readOnly: false,
+    independentCheck: false,
+    ...behavior,
+  });
+  const workers = [
+    ...[null, 'advisor', 'design', 'plan', 'execute', 'verify', 'review'].map((role) => ({
+      name: 'helper',
+      role,
+      ...workerRoleDefinition(role),
+    })),
+    configured('my-coder'),
+    configured('execute', { readOnly: true }),
+    configured('execute', { independentCheck: true }),
+  ];
+  for (const worker of workers) {
     const system = workerAppend(worker);
+    const { readOnly, independentCheck } = worker;
     expect(system).toMatch(/user needs to open.*page or document.*screenshots.*working directory.*paths/i);
-    for (const text of [system, workerFirst(worker, [], 'go')]) {
-      expect(/one file.*before and after/i.test(text)).toBe(role === 'execute');
-      expect(/screenshot only.*problem/i.test(text)).toBe(role === 'verify' || role === 'review');
-    }
+    expect(/one file.*before and after/i.test(system)).toBe(!readOnly && !independentCheck);
+    expect(/screenshots.*one Markdown file/i.test(system)).toBe(!independentCheck);
+    expect(system.includes(own)).toBe('roleInstructions' in worker);
+    for (const text of [system, workerFirst(worker, [], 'go')])
+      expect(/screenshot only.*problem/i.test(text)).toBe(independentCheck);
   }
 });
 

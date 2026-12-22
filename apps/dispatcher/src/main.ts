@@ -130,6 +130,7 @@ async function main() {
       new CodexDriver(
         () => config.codexPath ?? Bun.which('codex') ?? undefined,
         (path, handlers, env, config) => new StdioTransport(path, handlers, env, undefined, record, config),
+        record,
       ),
       new AgyDriver(() => config.agyPath ?? Bun.which('agy') ?? undefined, log, {
         home: vibenchPaths(vibenchHome).agy,

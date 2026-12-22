@@ -1,10 +1,25 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import type { AgentInspection, JsonObject, McpServer, ResumeHandle, SessionImage } from '@vibench/protocol';
+import { homedir } from 'node:os';
+import { delimiter, join } from 'node:path';
+import type {
+  AgentInspection,
+  AgentUpdateReport,
+  AgentVersionReport,
+  JsonObject,
+  McpServer,
+  ResumeHandle,
+  SessionImage,
+} from '@vibench/protocol';
 import { CommandError } from '../../errors.ts';
+import type { RecordProcess } from '../../orphans.ts';
+import { agentEnvironment } from '../environment.ts';
 import type { AgentDriver, AgentSession, EventListener, OpenOptions } from '../interface.ts';
 import { DriverStartError } from '../interface.ts';
+import { agentVersion, updateAgent, type CommandLine } from '../maintenance.ts';
 import { assertMcpCredentials } from '../mcp.ts';
+import { codexReleases } from '../releases.ts';
+import { startRecorded } from '../run-command.ts';
 import { RpcError, StdioTransport, type ProcessExit, type RpcTransport, type TransportFactory } from './transport.ts';
 import {
   readLifecycle,
@@ -22,7 +37,32 @@ export class CodexDriver implements AgentDriver {
     private readonly path: () => string | undefined,
     private readonly factory: TransportFactory = (path, handlers, env, config) =>
       new StdioTransport(path, handlers, env, undefined, undefined, config),
+    /** For the processes of version and update; the app-server's are the factory's. */
+    private readonly record?: RecordProcess,
+    /** Where the latest version is published; tests give their own. */
+    private readonly releases?: string,
   ) {}
+
+  version(signal: AbortSignal): Promise<AgentVersionReport> {
+    return agentVersion(this.commandLine(), signal);
+  }
+
+  update(signal: AbortSignal): Promise<AgentUpdateReport> {
+    return updateAgent(this.commandLine(), signal);
+  }
+
+  private commandLine(): CommandLine {
+    const inherited = agentEnvironment();
+    // Its installer writes to the user's shell profile when the directory it installs into is not on PATH.
+    const installDir = inherited.CODEX_INSTALL_DIR || join(inherited.HOME || homedir(), '.local', 'bin');
+    return {
+      agent: this.agent,
+      path: this.path(),
+      start: startRecorded(this.agent, this.record),
+      env: { ...inherited, PATH: [inherited.PATH, installDir].filter(Boolean).join(delimiter) },
+      latest: codexReleases(this.releases),
+    };
+  }
 
   async inspect(signal: AbortSignal): Promise<AgentInspection> {
     const path = this.path();

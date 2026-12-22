@@ -1,3 +1,4 @@
+import { visibleToRouter } from '../entries.ts';
 import { entryId } from '../entry-id.ts';
 import { and, desc, eq, isNotNull, max, min } from 'drizzle-orm';
 import { CoordinatorsError, type Tx } from '../host.ts';
@@ -18,7 +19,7 @@ export function questions(tx: Tx, id: string) {
 }
 export function openWorkerQuestionIds(tx: Tx, id: string, name: string) {
   return questions(tx, id)
-    .filter((q) => q.forWorker === name && q.status === 'open')
+    .filter((q) => q.forWorker === name && (q.status === 'open' || q.status === 'proposed'))
     .map((q) => 'Q' + q.n);
 }
 export function questionRow(tx: Tx, id: string, n: number) {
@@ -30,7 +31,7 @@ export function questionRow(tx: Tx, id: string, n: number) {
 }
 export function waitingSince(tx: Tx, id: string, name: string) {
   return tx
-    .select({ at: min(crdQuestions.createdAt) })
+    .select({ at: min(crdQuestions.statusSince) })
     .from(crdQuestions)
     .where(and(eq(crdQuestions.coordinatorId, id), eq(crdQuestions.forWorker, name), eq(crdQuestions.status, 'open')))
     .get()?.at;
@@ -59,6 +60,7 @@ function sourceLinks(tx: Tx, id: string, worker: string | null, delivered: Deliv
         eq(crdEntries.kind, 'worker.turn_end'),
         eq(crdEntries.from, worker),
         isNotNull(crdBatchAttempts.inputId),
+        visibleToRouter(),
       ),
     )
     .orderBy(desc(crdEntries.seq))
@@ -91,6 +93,30 @@ export function askQuestions(
   at: string,
   delivered: DeliveryEvidence,
 ): string[] {
+  return createQuestions(tx, id, inputs, forWorker, entry, at, 'open', sourceLinks(tx, id, forWorker, delivered));
+}
+
+export function proposeQuestions(
+  tx: Tx,
+  id: string,
+  inputs: QuestionInput[],
+  worker: string,
+  entry: number,
+  at: string,
+) {
+  return createQuestions(tx, id, inputs, worker, entry, at, 'proposed', [worker]);
+}
+
+function createQuestions(
+  tx: Tx,
+  id: string,
+  inputs: QuestionInput[],
+  forWorker: string | null,
+  entry: number,
+  at: string,
+  status: 'open' | 'proposed',
+  links: string[],
+) {
   for (const input of inputs) validateQuestion(input);
   const last = tx
     .select({ n: max(crdQuestions.n) })
@@ -98,7 +124,6 @@ export function askQuestions(
     .where(eq(crdQuestions.coordinatorId, id))
     .get();
   const first = (last?.n ?? 0) + 1;
-  const links = sourceLinks(tx, id, forWorker, delivered);
   const rows = inputs.map(
     (input, index): QuestionRow => ({
       coordinatorId: id,
@@ -107,7 +132,8 @@ export function askQuestions(
       forWorker,
       askedEntry: entry,
       links,
-      status: 'open',
+      proposedEntry: status === 'proposed' ? entry : null,
+      status,
       statusSince: at,
       answer: null,
       answeredBy: null,
@@ -118,8 +144,67 @@ export function askQuestions(
     }),
   );
   for (const row of rows) insertQuestion(tx, row);
-  recordQuestionNotice(tx, rows);
+  if (status === 'open') recordQuestionNotice(tx, rows);
   return rows.map(({ n }) => `Q${n}`);
+}
+
+function proposalLinks(tx: Tx, id: string, worker: string, entry: number, delivered: DeliveryEvidence) {
+  const call = tx
+    .select({ sessionId: crdEntries.sessionId, turn: crdEntries.turn })
+    .from(crdEntries)
+    .where(and(eq(crdEntries.coordinatorId, id), eq(crdEntries.seq, entry), visibleToRouter()))
+    .get();
+  if (call?.sessionId && call.turn !== null) {
+    const reply = tx
+      .select({ seq: crdEntries.seq })
+      .from(crdEntries)
+      .where(
+        and(
+          eq(crdEntries.coordinatorId, id),
+          eq(crdEntries.kind, 'worker.turn_end'),
+          eq(crdEntries.sessionId, call.sessionId),
+          eq(crdEntries.turn, call.turn),
+          visibleToRouter(),
+        ),
+      )
+      .get();
+    if (reply) return [worker, entryId(reply.seq)];
+  }
+  return sourceLinks(tx, id, worker, delivered);
+}
+
+export function releaseQuestions(
+  tx: Tx,
+  id: string,
+  numbers: number[],
+  entry: number,
+  at: string,
+  delivered: DeliveryEvidence,
+) {
+  if (new Set(numbers).size !== numbers.length) refuse({ kind: 'invalid_release' });
+  // All group readers use Question number order, including the first ID of the notification.
+  const rows = numbers
+    .toSorted((a, b) => a - b)
+    .map((n) => {
+      const row = questionRow(tx, id, n);
+      if (row?.status !== 'proposed' || !row.forWorker || row.proposedEntry === null)
+        refuse({ kind: 'invalid_release' });
+      return { ...row, forWorker: row.forWorker, proposedEntry: row.proposedEntry };
+    });
+  if (rows.some((q) => q.forWorker !== rows[0]!.forWorker)) refuse({ kind: 'mixed_workers' });
+  const released = rows.map((row) => {
+    const fields = {
+      status: 'open' as const,
+      askedEntry: entry,
+      statusSince: at,
+      updatedAt: at,
+      links: proposalLinks(tx, id, row.forWorker, row.proposedEntry, delivered),
+    };
+    patchQuestion(tx, id, row.n, fields);
+    return { ...row, ...fields };
+  });
+  recordQuestionNotice(tx, released);
+  return released.map(({ n }) => 'Q' + n);
 }
 
 /**
@@ -148,7 +233,8 @@ export function cancelQuestion(
   by: 'router' | 'system' = 'router',
 ) {
   if (!reason.trim()) refuse({ kind: 'missing_cancel_reason' });
-  if (questionRow(tx, id, n)?.status !== 'open') refuse({ kind: 'question_not_open' });
+  const status = questionRow(tx, id, n)?.status;
+  if (status !== 'open' && status !== 'proposed') refuse({ kind: 'question_not_open' });
   patchQuestion(tx, id, n, {
     status: 'cancelled',
     cancelledBy: by,
@@ -159,18 +245,13 @@ export function cancelQuestion(
 }
 
 /**
- * The user talks with the Worker in its session (D248): every open Question asked for it is cancelled by
+ * The user talks with the Worker in its session (D248): every proposed or open Question asked for it is cancelled by
  * the system, with the reason given. Their short ids, in order; none: nothing was open.
  */
 export function cancelWorkerQuestions(tx: Tx, id: string, name: string, reason: string, at: string): string[] {
-  const open = tx
-    .select({ n: crdQuestions.n })
-    .from(crdQuestions)
-    .where(and(eq(crdQuestions.coordinatorId, id), eq(crdQuestions.forWorker, name), eq(crdQuestions.status, 'open')))
-    .orderBy(crdQuestions.n)
-    .all();
-  for (const { n } of open) cancelQuestion(tx, id, n, reason, at, 'system');
-  return open.map(({ n }) => `Q${n}`);
+  const refs = openWorkerQuestionIds(tx, id, name);
+  for (const ref of refs) cancelQuestion(tx, id, Number(ref.slice(1)), reason, at, 'system');
+  return refs;
 }
 
 function acceptedAnswer(row: QuestionRow, input: Answer): Answer {

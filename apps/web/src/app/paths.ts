@@ -44,6 +44,8 @@ export const paths = {
   welcome: (step?: SetupStepId) => (step ? `/welcome?step=${step}` : '/welcome'),
   /** What Vibench takes on each device. */
   storage: () => '/storage',
+  /** The agents of every device: version, login and models, and checking them again. */
+  models: () => '/models',
   /** The devices and each one's page (系统授权, access, processes): shared with the old interface. */
   devices: () => '/devices',
   device: (deviceId: string) => `/devices/${deviceId}`,

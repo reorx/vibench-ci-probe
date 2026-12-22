@@ -1,3 +1,4 @@
+import { replyTargets, type MessageRef } from '../components/message-refs.ts';
 import { artifactId, displayArtifact } from '../components/artifacts.ts';
 import { and, asc, eq } from 'drizzle-orm';
 import { SESSION_IMAGES_MAX, type SessionImage } from '@vibench/protocol';
@@ -5,14 +6,19 @@ import { isNativeImage } from '@vibench/sessions';
 import { visibleToRouter } from '../entries.ts';
 import { localTime, previousRecap } from '../components/recap.ts';
 import { overviewInstructions, recapInstructions } from '@vibench/prompts';
+import { questionRow } from '../components/questions.ts';
 import { entryId, isEntryId } from '../entry-id.ts';
 import { displayArgs } from './call-args.ts';
 import {
   approvalReminder,
+  proposalReminder,
+  composePointedMessage,
   composePrompt,
   composeRouterBatch,
   questionAnswersText,
   questionAnswersSummary,
+  type ModelsChanged,
+  modelsChanged,
   preferenceChanged,
   type PreferenceView,
   type ThreadEntry,
@@ -101,7 +107,10 @@ export function entryText(entry: EntryRow): string {
   if (entry.kind === 'router.turn_end' || entry.kind === 'worker.turn_end') return String(content.reply);
   if (entry.kind === 'system.event' && content.event === 'preference_changed')
     return preferenceChanged(content.preference as PreferenceView, content.dropped as string[]);
+  if (entry.kind === 'system.event' && content.event === 'models_changed')
+    return modelsChanged(content as unknown as ModelsChanged);
   if (entry.kind === 'system.event' && content.workerSession) return workerEventText(content, entry.links);
+  if (entry.kind === 'system.event' && content.event === 'proposal_reminder') return proposalReminder(entry.links);
   if (entry.kind === 'system.event' && content.event === 'approval_reminder') return approvalReminder(entry.links);
   if (entry.kind === 'system.event' && content.event === 'session_switched')
     return sessionSwitchedText(content as unknown as SessionSwitched, entry.links);
@@ -149,6 +158,10 @@ export function entryBody(
       cut(text, replyLimit),
       {
         ...c,
+        proposals:
+          !brief && Array.isArray(c.proposed)
+            ? c.proposed.flatMap((ref: string) => questionRow(tx, entry.coordinatorId, Number(ref.slice(1))) ?? [])
+            : undefined,
         background: backgroundInput(c.backgroundTaskDetails, entry.at),
         assigned,
         artifacts: Array.isArray(c.artifacts)
@@ -203,6 +216,21 @@ export function userWords(tx: Tx, entry: EntryRow): string {
 
 /** Only the current batch sends images. Briefs, reads and Worker inputs keep paths. */
 function message(tx: Tx, entry: EntryRow, imageOffset?: number) {
+  const result = withAttachments(tx, entry, imageOffset);
+  if (!Array.isArray(entry.content.refs)) return result;
+  const refs = entry.content.refs as MessageRef[];
+  const targets = replyTargets(tx, entry.coordinatorId, refs);
+  const resolved = refs
+    .map((ref) => {
+      if ('quote' in ref) return ref;
+      const row = targets.get(ref.to);
+      return row && { to: ref.to, from: row.from, excerpt: firstSentence(entryText(row)) };
+    })
+    .filter((ref) => ref !== undefined);
+  return { ...result, text: composePointedMessage(result.text, resolved) };
+}
+
+function withAttachments(tx: Tx, entry: EntryRow, imageOffset?: number) {
   const description = String(entry.content.text);
   if (!Array.isArray(entry.content.attachments)) return { text: description, images: [] };
   const attachments = attachmentRows(tx, entry.coordinatorId, [entry.seq]).flatMap((a) => {

@@ -249,6 +249,13 @@ export class DeckSync {
       },
     );
   }
+  end(id: string, projectId: string) {
+    return this.once(
+      'end:' + id,
+      () => this.coordinators.end(id),
+      () => this.refresh(projectId),
+    );
+  }
   reopen(id: string, projectId: string) {
     return this.once(
       'reopen:' + id,

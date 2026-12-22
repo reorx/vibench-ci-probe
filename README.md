@@ -17,6 +17,7 @@
 
 <p align="center">
   <a href="#安装与试用">安装与试用</a> ·
+  <a href="https://vibench.dev/discord">Discord 社区</a> ·
   <a href=".github/CONTRIBUTING.md">贡献指南</a> ·
   <a href=".github/SECURITY.md">安全政策</a> ·
   <a href="#许可证">许可证</a>
@@ -61,9 +62,11 @@ Agent 仍会与对应的模型服务商通信。
 - **设备与系统**：Apple Silicon 芯片的 Mac（macOS 15 或更新）
 - **Coding Agent**：已登录 [Claude Code](https://docs.anthropic.com/en/docs/claude-code)、[Codex](https://github.com/openai/codex)、Antigravity 中的任意一个
 
+关于收费、设备要求、Agent 订阅和日常使用，请看[常见问题](https://vibench.dev/docs/faq)。
+
 ### 当前状态
 
-**当前稳定版为 1.2.6。** 升级时请先在 Mac 上运行 `vibench upgrade`，再打开手机网页。 请按[安装指南](https://vibench.dev/docs/install)在 Mac 上安装并完成第一次设置；本地数据位置与卸载方式见[卸载与数据位置](https://vibench.dev/docs/uninstall)。
+**当前稳定版为 1.2.5。** 升级时请先在 Mac 上运行 `vibench upgrade`，再打开手机网页。 请按[安装指南](https://vibench.dev/docs/install)在 Mac 上安装并完成第一次设置；本地数据位置与卸载方式见[卸载与数据位置](https://vibench.dev/docs/uninstall)。
 
 官方中转已开放申请：想从手机连回 Mac，可先[填写调查申请准入码](https://vibench.dev/survey)，提交后系统会向你的邮箱安排发信（不保证每封都能送达，也请留意垃圾邮件）。准入码 7 天内有效、与你的邮箱绑定，仅限本人为一台 Mac 使用，用过一次即失效，未使用的码请勿转发；官方中转最多容纳 300 台 Mac，加入时才占名额，满了会自动排队，轮到时发邮件；在调查页的「查看申请」里用申请邮箱验证后可看名次、换过期的码，不用重填调查。此前提交的旧申请仍由维护者人工核对，不会自动补发。只在 Mac 上使用可以不用码，安装时选 `3` 跳过即可正常使用。
 
@@ -82,6 +85,12 @@ process-compose up -D
 ```
 
 更多本地开发说明和模块结构见 [AGENTS.md](AGENTS.md)。
+
+## 社区
+
+欢迎加入 [Vibench 的 Discord 社区](https://vibench.dev/discord)：新版本发布会第一时间在这里通知，也可以和其他用户交流用法、反馈遇到的问题、提出想要的功能。
+
+可以公开复现的问题也欢迎直接提 [GitHub Issue](https://github.com/reorx/vibench/issues)；安全漏洞请按下面「安全」一节私下发邮件。
 
 ## 贡献
 

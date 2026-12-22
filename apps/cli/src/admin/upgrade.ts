@@ -23,7 +23,7 @@ import { join, relative } from 'node:path';
 import { isVersion } from '../version.ts';
 import { installApp } from './app.ts';
 import { readConfig, settings } from './config.ts';
-import type { AdminContext } from './context.ts';
+import { requireMacos, type AdminContext } from './context.ts';
 import { affectsPhone, download } from './download.ts';
 import { serverStatus } from './owner.ts';
 import { confirmStop } from './io.ts';
@@ -72,6 +72,7 @@ export interface UpgradeOptions {
 
 export async function upgrade(ctx: AdminContext, options: UpgradeOptions): Promise<void> {
   const { paths, io } = ctx;
+  if (!options.check) requireMacos(ctx.system);
   await withLock(paths, async () => {
     const pending = readMarker(paths);
     if (pending) throw new Error(interruptedNotice(pending));

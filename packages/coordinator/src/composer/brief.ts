@@ -6,6 +6,8 @@ import {
   briefWords,
   threadEntry,
   type ThreadEntry,
+  type ModelsChanged,
+  modelsChanged,
   preferenceChanged,
   type PreferenceView,
   briefBuiltinLine,
@@ -138,7 +140,7 @@ const each = (part: Part, list: Piece[], to: number | 'gone'): Step[] => list.ma
 // ---- the Router's ----
 
 /** What of the Thread a Router's brief has: no Worker's calls, no record for the user only, no words not sent. */
-const skippedCalls = new Set(['read', 'read_status', 'list', 'initial_instructions']);
+const skippedCalls = new Set(['read', 'read_status', 'list', 'search', 'initial_instructions']);
 
 const commands = [
   { name: 'overview', materials: 'get_overview_materials', write: 'write_overview' },
@@ -212,6 +214,8 @@ function wholeEntry(
   if (row.kind === 'router.turn_end') return { ...summary, text: fold(entryText(row)) };
   if (row.kind === 'system.event' && row.content.event === 'preference_changed')
     return { ...summary, text: preferenceChanged(row.content.preference as PreferenceView, [], true) };
+  if (row.kind === 'system.event' && row.content.event === 'models_changed')
+    return { ...summary, text: modelsChanged(row.content as unknown as ModelsChanged, true) };
   const text = entryBody(tx, row, limit, names, true);
   return { ...summary, text: row.kind === 'user.message' ? fold(text) : text };
 }

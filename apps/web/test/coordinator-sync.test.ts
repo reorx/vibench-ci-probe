@@ -12,7 +12,7 @@ import type {
   Item,
 } from '../src/lib/api/types.ts';
 import { threadEntries } from '../src/lib/coordinator-thread-cache.ts';
-import { createApiClient } from '../src/lib/api/client.ts';
+import { ApiError, createApiClient } from '../src/lib/api/client.ts';
 import { createDraftStore } from '../src/lib/coordinator-draft.ts';
 import { commandFailure } from '../src/lib/coordinator-error.ts';
 import { queryKeys } from '../src/lib/query-keys.ts';
@@ -21,10 +21,14 @@ import type { Timeline } from '../src/lib/timeline.ts';
 import {
   blockSummary,
   detailOf,
+  idle,
   summaryOf,
   systemEvent,
+  userPoints,
   userSays,
   userTalks,
+  worker,
+  working,
 } from '../src/storybook/coordinator/build.ts';
 
 // The Coordinator pages' data (kb/plans/coordinator/first-ui.md「粗刷新、分页和连接代次」): what the sync
@@ -60,6 +64,7 @@ function harness() {
     interruptCoordinatorWorker: call('interrupt'),
     archiveCoordinatorWorker: call('archive'),
     cancelCoordinatorMessage: call('cancel'),
+    getCoordinatorEntry: call('entry'),
     renameCoordinator: call('rename'),
     reloadCoordinatorPreference: call('reload'),
   };
@@ -635,6 +640,40 @@ describe('命令的回包', () => {
     }
   });
 
+  it('带批注的话：回执一到就进那几版已发的批注；没读过的版本不凭空写；取消后重读', async () => {
+    const h = harness();
+    await opened(h);
+    const read = queryKeys.coordinatorAnnotations(ID, 'A3-2');
+    const other = queryKeys.coordinatorAnnotations(ID, 'A4-1');
+    const before = { entry: 1, at: AT, quote: '旧的一段', text: '旧的' };
+    h.queryClient.setQueryData(read, { annotations: [before] });
+    const refs = [
+      { to: 'A3-2', quote: '一次回填完', text: '分批做' },
+      { to: 'A4-1', quote: '没读过的版本', text: '好' },
+      { to: 'A3-2', quote: '空的 q', text: '返回空列表' },
+    ];
+    const words = userPoints(userSays(2, AT, ''), refs);
+    const sent = h.coordinators.send(ID, '', [], { refs });
+    const call = await h.take('send');
+    expect(call.args).toEqual([ID, '', [], { refs }]);
+    call.resolve({ rev: 3, entry: words });
+    await sent;
+    expect(h.queryClient.getQueryData(read)).toEqual({
+      annotations: [
+        before,
+        { entry: 2, at: AT, quote: '一次回填完', text: '分批做' },
+        { entry: 2, at: AT, quote: '空的 q', text: '返回空列表' },
+      ],
+    });
+    expect(h.queryClient.getQueryData(other)).toBeUndefined();
+    h.queryClient.setQueryData(read, h.queryClient.getQueryData(read));
+    expect(h.queryClient.getQueryState(read)!.isInvalidated).toBe(false);
+    const done = h.coordinators.cancelMessage(ID, 2);
+    (await h.take('cancel')).resolve({ rev: 8, entry: words });
+    await done;
+    expect(h.queryClient.getQueryState(read)!.isInvalidated).toBe(true);
+  });
+
   it('取消发送：回执里的 entry 换掉原来那条；晚了一步也再读一次，显示最新的样子', async () => {
     const h = harness();
     await opened(h);
@@ -664,6 +703,85 @@ describe('命令的回包', () => {
     expect(first().placement.heldDetail).toEqual(heldDetail);
   });
 
+  describe('取消带批注的话，告诉批注的草稿', () => {
+    const refs = [{ to: 'A3-2', quote: '一次回填完', text: '分批做' }];
+    const words = userPoints(userSays(1, AT, '一句'), refs);
+    const gone = {
+      ...words,
+      placement: { ...words.placement, held: 'dropped' as const, heldDetail: { kind: 'cancelled' as const, at: AT } },
+    };
+    const read = queryKeys.coordinatorAnnotations(ID, 'A3-2');
+    const kept = { entry: 7, at: AT, quote: '别的消息', text: '还在' };
+
+    /** Cancels message 1; what the drafts are told. */
+    async function cancelling() {
+      const h = harness();
+      await opened(h);
+      h.queryClient.setQueryData(read, { annotations: [kept, { entry: 1, at: AT, ...refs[0]! }] });
+      const taken: unknown[] = [];
+      const done = h.coordinators.cancelMessage(ID, 1, (entry) => taken.push(entry));
+      done.catch(() => undefined);
+      return { h, taken, done, call: await h.take('cancel') };
+    }
+    /** What a round of reading brings after the command. */
+    async function reads(h: Harness, rev: number, entry: CoordinatorThreadPage['entries'][number]) {
+      (await h.take('detail')).resolve(detail(rev, { lastSeq: 1, stableSeq: 0 }));
+      (await h.take('thread')).resolve(page(rev + 1, [entry], { lastSeq: 1, stableSeq: 0 }));
+      await h.settle();
+    }
+
+    it('成了：告诉一次，已发的里不再有它', async () => {
+      const { h, taken, done, call } = await cancelling();
+      call.resolve({ rev: 3, entry: gone });
+      await done;
+      expect(taken).toEqual([gone]);
+      expect(h.queryClient.getQueryData(read)).toEqual({ annotations: [kept] });
+      await reads(h, 4, gone);
+      expect(taken).toHaveLength(1);
+    });
+
+    it('晚了一步，消息已经送出：不告诉，已发的还是已发', async () => {
+      const { h, taken, done, call } = await cancelling();
+      call.reject(new ApiError(409, 'coordinator_message_already_sent', 'the message was already sent'));
+      await expect(done).rejects.toThrow();
+      await reads(h, 4, userPoints(userSays(1, AT, '一句', 1), refs));
+      expect(taken).toEqual([]);
+      expect(h.queryClient.getQueryData(read)).toEqual({ annotations: [kept, { entry: 1, at: AT, ...refs[0]! }] });
+    });
+
+    it('没收到答复：Thread 读回来是取消了的，这时才告诉；还排着就不告诉', async () => {
+      const { h, taken, done, call } = await cancelling();
+      call.reject(new ApiError(0, 'outcome_unknown', '连接断了'));
+      await expect(done).rejects.toThrow();
+      // Too long for a page: what is put back is read in full.
+      const cut = { truncated: true as const, content: { ...gone.content, text: '一' } };
+      await reads(h, 4, { ...words, ...cut } as never);
+      expect(taken).toEqual([]);
+      void h.coordinators.refresh(ID);
+      await reads(h, 6, { ...gone, ...cut } as never);
+      (await h.take('entry')).resolve({ rev: 8, entry: gone, blocks: [] });
+      await h.settle();
+      expect(taken).toEqual([gone]);
+      expect(h.queryClient.getQueryData(read)).toEqual({ annotations: [kept] });
+    });
+
+    it('答复到之前退出了登录：不告诉下一个账号的草稿', async () => {
+      const { h, taken, done, call } = await cancelling();
+      h.coordinators.forget();
+      call.resolve({ rev: 3, entry: gone });
+      await done;
+      expect(taken).toEqual([]);
+    });
+
+    it('答复到之前换了连接：仍然告诉', async () => {
+      const { h, taken, done, call } = await cancelling();
+      h.coordinators.ready();
+      call.resolve({ rev: 3, entry: gone });
+      await done;
+      expect(taken).toEqual([gone]);
+    });
+  });
+
   it('重新读取配置，回包里的 meta 直接写进缓存，再读一次全貌', async () => {
     const h = harness();
     await opened(h);
@@ -689,6 +807,51 @@ describe('命令的回包', () => {
     expect(h.coordinators.detail(ID)?.detail.summary.title).toBe('原名');
     expect(h.calls.map((each) => each.name)).toContain('detail');
     expect(h.calls.map((each) => each.name)).not.toContain('rename');
+  });
+});
+
+describe('列表里结束之前读一次', () => {
+  const at = (n: number) => new Date(Date.parse(AT) + n * 60_000).toISOString();
+  const facts = (fields: Partial<CoordinatorDetail>) => detail(5, fields);
+
+  it('给出 Worker 的状态、Coordinator 忙不忙和提醒；不写缓存，也不接着读 Thread', async () => {
+    const h = harness();
+    void h.coordinators.refresh(ID);
+    (await h.take('detail')).resolve(detail(1, {}, { title: '原名' }));
+    (await h.take('thread')).resolve(page(2, []));
+    await h.settle();
+    const held = h.coordinators.detail(ID);
+    const reminder = { id: 'R1', dueAt: at(30), text: '看 CI', createdAt: AT };
+    const views = [worker('api', working(AT)), worker('docs', idle(AT))];
+    const reading = h.coordinators.endFacts(ID);
+    (await h.take('detail')).resolve(facts({ workers: views, workerStates: views, reminders: [reminder] }));
+    const read = await reading;
+    expect(read.workers.map((each) => [each.name, each.state?.state])).toEqual([
+      ['api', 'working'],
+      ['docs', 'idle'],
+    ]);
+    expect(read).toMatchObject({ routerBusy: false, reminders: [reminder] });
+    await h.settle();
+    expect(h.coordinators.detail(ID)).toBe(held);
+    expect(h.calls).toEqual([]);
+  });
+
+  it('正在处理、有排着的话都算忙；没打开过的也能读，读完不留缓存；读不到就抛出', async () => {
+    const h = harness();
+    const { router } = detail(1);
+    for (const [change, routerBusy] of [
+      [{ state: 'processing' }, true],
+      [{ pending: { count: 2 } }, true],
+      [{}, false],
+    ] as const) {
+      const reading = h.coordinators.endFacts(ID);
+      (await h.take('detail')).resolve(facts({ router: { ...router, ...change } }));
+      expect((await reading).routerBusy).toBe(routerBusy);
+    }
+    expect(h.coordinators.detail(ID)).toBeUndefined();
+    const reading = h.coordinators.endFacts(ID);
+    (await h.take('detail')).reject(new Error('连不上'));
+    await expect(reading).rejects.toThrow('连不上');
   });
 });
 

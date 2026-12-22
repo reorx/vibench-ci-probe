@@ -249,6 +249,7 @@ export type {
   WorktreeProblem,
   WorktreeState,
   CoordinatorBlockResponse,
+  CoordinatorArtifactAnnotationsResponse,
   CoordinatorArtifact,
   CoordinatorAttachment,
   CoordinatorBlockSummary,
@@ -261,6 +262,7 @@ export type {
   CoordinatorOverviewCard,
   CoordinatorOverviewText,
   CoordinatorReadInput,
+  CoordinatorRef,
   CoordinatorRecap,
   CoordinatorRecapItem,
   CoordinatorReadResponse,
@@ -295,6 +297,10 @@ export type {
   CoordinatorTaskVNext,
   CoordinatorThreadPage,
   CoordinatorThreadQuery,
+  CoordinatorSearchScope,
+  CoordinatorSearchInput,
+  CoordinatorSearchHit,
+  CoordinatorSearchResponse,
   CoordinatorUpdatedEvent,
   CoordinatorWorkerObservation,
   CoordinatorWorkerItemsResponseVNext,
@@ -329,4 +335,4 @@ export interface Category {
   position: number;
 }
 
-export type { AgentEntry, AgentModel } from '@vibench/http';
+export type { AgentEntry, AgentModel, AgentVersion } from '@vibench/http';

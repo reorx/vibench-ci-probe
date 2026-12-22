@@ -1,3 +1,4 @@
+import { QUESTION_LIMIT } from './work-tools.ts';
 import { modelList, type ModelCatalog } from './preference.ts';
 const messages = {
   coordinator_closed: 'Coordinator is not open. Stop making calls here.',
@@ -20,9 +21,11 @@ const messages = {
     'Choose a user message, user answer, or Worker reply as approval. If the work has no approval yet, arrange independent verification or ask the user to approve it before marking it done.',
   completed_task:
     'This Task is already complete. Keep its record and create a new Task depending on it for follow-up work.',
-  invalid_question:
-    'Supply at most four Questions. For each, give the question and its impact, at least two distinct non-blank option names, and recommend one of those options.',
-  question_not_open: 'Choose an open Question. Use list to check its current status.',
+  invalid_question: `Supply at most ${QUESTION_LIMIT} Questions. For each, give the question and its impact, at least two distinct non-blank option names, and recommend one of those options.`,
+  invalid_release: 'Use distinct IDs of proposed Questions. List Questions to check their status.',
+  mixed_workers: 'Release Questions from one Worker per call. Use separate calls for different Workers.',
+  question_mode: 'Give either questions or release. Omit for_worker when releasing.',
+  question_not_open: 'Choose a proposed or open Question. Use list to check its current status.',
   missing_cancel_reason: 'Supply a non-blank reason for cancelling the Question.',
   closed_flag: 'Choose an open flag.',
   worker_taken_over:
@@ -41,6 +44,7 @@ export type WorkRefusal =
   | { kind: 'unknown_role'; names: string[] }
   | { kind: 'role_models_unavailable'; models: string[]; catalog: ModelCatalog }
   | { kind: keyof typeof messages }
+  | { kind: 'worker_taken_over'; proposing: true }
   | { kind: 'unavailable_agent' | 'unknown_model' | 'unsupported_effort'; choices: string[] }
   | { kind: 'missing_question'; ref: string }
   | { kind: 'missing_artifact'; ref: string; versions: string[] }
@@ -60,6 +64,10 @@ export type WorkRefusal =
   | { kind: 'last_implementer'; tasks: number[] };
 export function workRefusalText(reason: WorkRefusal): string {
   switch (reason.kind) {
+    case 'worker_taken_over':
+      return 'proposing' in reason
+        ? 'The user has taken over. Ask them directly in your reply.'
+        : messages.worker_taken_over;
     case 'unknown_role':
       return 'unknown_role. Available roles: ' + reason.names.join(', ');
     case 'role_models_unavailable':

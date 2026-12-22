@@ -262,6 +262,93 @@ describe('what the Router is sent', () => {
     await expect(`${replies}\n`).toMatchFileSnapshot(snapshot('tool-replies.txt'));
   });
 
+  it('what looking back gives: the search, what is around an entry, another Coordinator of the project', async () => {
+    const w = await scripted();
+    const written = {
+      to: null,
+      expects: 'info' as const,
+      links: [],
+      byBatch: null,
+      byAttempt: null,
+      sessionId: null,
+      turn: null,
+      source: null,
+    };
+    const thread = async (entries: Omit<Parameters<typeof insertEntry>[2], keyof typeof written>[], title: string) => {
+      const id = w.create();
+      w.say(id, 'Let us begin.');
+      await w.settle();
+      const sent = w.router.unplayed().at(-1)!;
+      w.client.prepare('UPDATE crd_coordinators SET title = ? WHERE id = ?').run(title, id);
+      for (const entry of entries) insertEntry(w.db, id, { ...written, ...entry });
+      return { id, sent };
+    };
+    const old = await thread(
+      [
+        {
+          at: '2026-12-02T09:00:00.000Z',
+          kind: 'user.message',
+          from: 'user',
+          content: { text: 'The docs site should have a search box.' },
+        },
+        {
+          at: '2026-12-02T09:01:00.000Z',
+          kind: 'router.call',
+          from: 'router',
+          content: { tool: 'create_task', args: { title: 'Docs site', content: 'Set it up.' }, result: 'T1' },
+        },
+      ],
+      'Release 1.0',
+    );
+    w.client
+      .prepare("UPDATE crd_coordinators SET status = 'ended', ended_at = '2026-12-05T04:00:00.000Z' WHERE id = ?")
+      .run(old.id);
+    const { sent } = await thread(
+      [
+        {
+          at: '2026-12-10T09:00:00.000Z',
+          kind: 'user.message',
+          from: 'user',
+          content: { text: 'Before anything else: is anybody still working on the docs site we talked about last week?' },
+        },
+        {
+          at: '2026-12-10T09:01:00.000Z',
+          kind: 'router.turn_end',
+          from: 'router',
+          content: { reply: 'Not yet. I will ask.' },
+        },
+        {
+          at: '2026-12-10T09:30:00.000Z',
+          kind: 'worker.turn_end',
+          from: 'docs-site',
+          content: { reply: 'The site builds.\n\nThe docs site is at docs/, with three pages.', outcome: 'completed' },
+        },
+      ],
+      'Website',
+    );
+    const other = { coordinator: old.id };
+    const replies = calls(w, sent, [
+      ['search', { query: 'docs site' }],
+      ['search', { query: 'docs site', context: 1, limit: 1 }],
+      ['search', { query: 'docs site', before: 'E:2' }],
+      ['search', { query: 'docs site', project: true }],
+      ['search', { query: 'docs site', ...other }],
+      ['search', { query: 'nowhere' }],
+      ['search', { query: 'nowhere', from: 'user' }],
+      ['search', { query: 'nowhere', ...other }],
+      ['search', { query: 'nowhere', project: true, since: '2026-12-01' }],
+      ['search', { query: '', since: 'yesterday' }],
+      ['search', { query: 'docs', project: true, context: 2 }],
+      ['list', { what: 'entries', around: 'E:3', limit: 3 }],
+      ['list', { what: 'entries', limit: 1, ...other }],
+      ['list', { what: 'entries', before: 'E:3', around: 'E:3' }],
+      ['list', { what: 'tasks', ...other }],
+      ['read', { id: 'E:2', ...other }],
+      ['read', { id: 'E:9', ...other }],
+    ]);
+    await expect(`${replies}\n`).toMatchFileSnapshot(snapshot('looking-back.txt'));
+  });
+
   it('write_status the first time, the user having named the coordinator', async () => {
     const { w, sent } = await story();
     w.client.prepare("UPDATE crd_coordinators SET title = 'My bakery', title_set_by = 'user'").run();

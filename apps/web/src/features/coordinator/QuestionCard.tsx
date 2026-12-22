@@ -40,6 +40,7 @@ export function AskedFor({
 }
 
 const STATUS_ICON: Record<CoordinatorQuestion['status'], string> = {
+  proposed: 'si si-todo',
   open: 'si si-waiting_user',
   answered: 'si si-done',
   skipped: 'si si-todo',
@@ -47,6 +48,7 @@ const STATUS_ICON: Record<CoordinatorQuestion['status'], string> = {
 };
 
 const STATUS_WORDS: Record<CoordinatorQuestion['status'], string> = {
+  proposed: '还没发给你',
   open: '等你回答',
   answered: '已答',
   skipped: '没回答',

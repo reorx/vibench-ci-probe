@@ -1,6 +1,6 @@
 import { isBlank } from '@vibench/prompts';
 import { refuse } from '../refusal.ts';
-import { and, desc, eq, gt, isNull, lt, lte, or, sql } from 'drizzle-orm';
+import { and, desc, eq, gt, isNull, lt, lte, min, or, sql } from 'drizzle-orm';
 import type { Tx } from '../host.ts';
 import { crdBatches, crdTaskNotes, crdTasks, crdEntries, crdAssignments, crdWorkers, type TaskRow } from '../schema.ts';
 import { insertTask, insertTaskNote, updateTask } from '../store.ts';
@@ -224,9 +224,13 @@ export function assignedWorkerTasks(tx: Tx, id: string, name: string, batch?: nu
 }
 
 /** An implementation turn is evidence of possible later work, even if its Worker is now archived. */
-export function staleTaskApprovals(tx: Tx, id: string, { task, turn }: { task?: number; turn?: number } = {}) {
+export function staleTaskApprovals(
+  tx: Tx,
+  id: string,
+  { task, turn, firstVisibleTurn }: { task?: number; turn?: number; firstVisibleTurn?: boolean } = {},
+) {
   const rows = tx
-    .selectDistinct({ n: crdTasks.n, approval: crdTasks.approvalEntry })
+    .select({ n: crdTasks.n, entry: firstVisibleTurn ? min(crdEntries.seq) : crdTasks.approvalEntry })
     .from(crdTasks)
     .innerJoin(
       crdAssignments,
@@ -248,10 +252,12 @@ export function staleTaskApprovals(tx: Tx, id: string, { task, turn }: { task?: 
         eq(crdEntries.kind, 'worker.turn_end'),
         gt(crdEntries.seq, crdTasks.approvalEntry),
         lt(crdAssignments.entry, crdEntries.seq),
+        firstVisibleTurn ? visibleToRouter() : undefined,
         task === undefined ? undefined : eq(crdTasks.n, task),
         turn === undefined ? undefined : eq(crdEntries.seq, turn),
       ),
     )
+    .groupBy(crdTasks.n, crdTasks.approvalEntry)
     .all();
-  return new Map(rows.flatMap(({ n, approval }) => (approval === null ? [] : [[n, approval] as const])));
+  return new Map(rows.flatMap(({ n, entry }) => (entry === null ? [] : [[n, entry] as const])));
 }

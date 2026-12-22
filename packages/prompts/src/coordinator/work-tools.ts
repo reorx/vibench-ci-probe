@@ -9,10 +9,20 @@ export const callerRefusal = (reason: 'unknown' | 'ended' | 'mismatch' | 'archiv
     archived: 'This Worker is archived. End this turn.',
     replaced: 'This session was replaced. End this turn.',
   })[reason];
+export const QUESTION_LIMIT = 6;
+export const proposedReceipt = (refs: string[]) =>
+  refs.join(', ') + '. The Router will receive these when your turn ends. Say what waits for the answers.';
+/** Added to the receipt of Questions that name a path on the device; nothing else about them changes. */
+export const devicePathReminder = (refs: string[], by: 'router' | 'worker') =>
+  `The user cannot open the device paths in ${refs.join(', ')} from the answer panel. ` +
+  (by === 'router'
+    ? 'Have the Worker submit what the user needs to see there as an Artifact first. Then cancel each one still open and ask it again, giving the versioned Artifact ID (e.g. A3-1) instead of the path.'
+    : 'Submit what the user needs to see there as an Artifact in this turn.');
+
 export const workToolsText = {
-  ask_user:
-    'Ask the user one to four related Questions in a single call. Write each as one line ending in a question mark. Explain what waits in impact and each trade-off in the option description. Set for_worker to ask the whole group on behalf of one Worker whose reply supplies the details.',
-  cancel_question: 'Cancel an open Question when later information resolves it. Give the reason.',
+  propose_questions: `Propose 1 to ${QUESTION_LIMIT} related Questions for the Router to release unchanged. Use multiple calls for more. Write each as a one-line question in the user’s language, with what waits, the trade-offs and your recommendation. Leave plan and design approval to the Router.`,
+  ask_user: `Release 1 to ${QUESTION_LIMIT} proposed Questions from one Worker unchanged by ID, or write 1 to ${QUESTION_LIMIT} new Questions. Use separate calls for more. For new Questions only, write each as one line ending in a question mark. Explain what waits in impact and each trade-off in the option description. Set for_worker to ask the whole group on behalf of one Worker whose reply supplies the details.`,
+  cancel_question: 'Cancel a proposed or open Question when later information resolves it. Give the reason.',
   open_worker:
     'Open a Worker with a permanent name and initial message. Assign an existing Task for scoped work. The call returns immediately.',
   message_worker:
@@ -50,6 +60,9 @@ export function questionAnswersSummary(items: readonly QuestionAnswerItem[]): st
     .join(' · ');
 }
 
+/** Before what the user wrote about a whole group of Questions. */
+export const GROUP_NOTE = 'Group note:';
+
 export function questionAnswersText(items: readonly QuestionAnswerItem[], note?: string): string {
   const answers = items
     .map((item) => {
@@ -58,13 +71,14 @@ export function questionAnswersText(items: readonly QuestionAnswerItem[], note?:
       return [questionHeading(item), option, item.text].filter((value) => value !== undefined).join('\n');
     })
     .join('\n\n');
-  return note?.trim() ? `${answers}\n\nGroup note:\n${note}` : answers;
+  return note?.trim() ? `${answers}\n\n${GROUP_NOTE}\n${note}` : answers;
 }
 export const openQuestionReminder = (refs: string[]) =>
-  refs.length ? ' Open Questions: ' + refs.join(', ') + '. Decide whether to cancel them.' : '';
+  refs.length ? ' Open or proposed Questions: ' + refs.join(', ') + '. Decide whether to cancel them.' : '';
 export const taskTurnInstruction = 'In your final reply this turn, explain which Tasks you changed and why.';
 export const workParam: Record<string, string> = {
-  questions: 'One to four related Questions in the order the user should answer them.',
+  questions: `1 to ${QUESTION_LIMIT} related Questions in the order the user should answer them.`,
+  release: 'Distinct proposed Question IDs from one Worker. Omit questions and for_worker.',
   question: 'One-line question for the user.',
   options: 'At least two options with distinct names and optional descriptions.',
   recommend: 'Name of the recommended option.',
@@ -160,10 +174,12 @@ export function workResult(action: 'archived' | 'ready' | 'dropped', items: stri
   }
 }
 export function readToolText(worker: boolean, fullContext: boolean) {
-  const what = worker
-    ? 'tasks, decisions, flags, workers, questions or artifacts'
-    : 'tasks, decisions, flags, workers, questions, artifacts, reminders or entries';
   const entries = !worker || fullContext;
+  const what = !worker
+    ? 'tasks, decisions, flags, workers, questions, artifacts, reminders or entries'
+    : entries
+      ? 'tasks, decisions, flags, workers, questions, artifacts or entries'
+      : 'tasks, decisions, flags, workers, questions or artifacts';
   const records = 'Task, Decision, Flag, Question, Artifact' + (worker ? '' : ', reminder');
   const id =
     'Use the Worker name or a prefix followed by a positive integer without leading zeros. Prefixes: T for a Task, D for a Decision, F for a Flag, A for an Artifact, Q for a Question' +
@@ -173,6 +189,8 @@ export function readToolText(worker: boolean, fullContext: boolean) {
     what,
     archived: 'Include archived Workers.',
     id,
+    coordinator:
+      'Another Coordinator of this project, by its ID: only its entries, Tasks, Decisions, Questions, Flags and Artifacts can be read.',
     list: 'List ' + what + ', one per line.' + (worker ? '' : ' Reminders are pending only, earliest due first.'),
     read:
       'Read a ' +
@@ -183,7 +201,7 @@ export function readToolText(worker: boolean, fullContext: boolean) {
         ? ''
         : ' Overview and Recap cards are omitted from new session briefs, so when the user refers to one, use id /overview or /recap to read the latest saved card.'),
     status:
-      'Read the current Status, Tasks, Decisions, active Workers and open Flags and Questions.' +
+      'Read the current Status, Tasks, Decisions, active Workers and open Flags, open and proposed Questions.' +
       (worker ? '' : ' Includes recent entries, pending reminders, role defaults and device choices.'),
   };
 }

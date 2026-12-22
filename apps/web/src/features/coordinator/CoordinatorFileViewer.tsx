@@ -1,6 +1,8 @@
 import { cn } from 'cn';
 import { paths } from '@/app/paths.ts';
-import { ArrowUpRight, Check, ChevronDown } from 'lucide-react';
+import { ArrowUpRight, Check, ChevronDown, MessageSquareText } from 'lucide-react';
+import { type ReactNode, useCallback, useRef } from 'react';
+import { Button } from '@/components/ui/button';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -8,13 +10,16 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu.tsx';
 import { useMediaQuery, WIDE_SCREEN } from '@/components/use-media-query.ts';
-import { SourceDialog } from '@/features/files/FileViewer.tsx';
+import { type MarkdownFrame, SourceDialog } from '@/features/files/FileViewer.tsx';
 import { coordinatorSource } from '@/features/files/source.ts';
 import type { CoordinatorArtifact } from '@/lib/api/types.ts';
-import { artifactId, newerThan, versionsOf } from '@/lib/coordinator-artifacts.ts';
+import { artifactId, artifactKind, newerThan, versionsOf } from '@/lib/coordinator-artifacts.ts';
 import { formatSize } from '@/lib/files.ts';
 import { dayLabel, formatClock } from '@/lib/format.ts';
+import { AnnotatedText } from './AnnotatedText.tsx';
 import type { FileView } from './CoordinatorWorkPage.tsx';
+import { HoverTip } from './HoverTip.tsx';
+import { type Annotating, useAnnotating } from './use-annotating.ts';
 
 /**
  * The viewer of a Coordinator's stored files (kb/docs/coordinator/ui/02-work.md「看文件：查看器」): the one
@@ -22,7 +27,8 @@ import type { FileView } from './CoordinatorWorkPage.tsx';
  * it was submitted, so its device is never asked: the file changed, deleted, its Worker archived or
  * the device offline, it opens the same. Its head says what it is and who submitted it; a file the
  * user attached has the plain head (name, size, type). The arrows change the file, the ID beside the title
- * its version; on a phone the versions take a row of their own. Reads through the runtime's `api`, so the
+ * its version; on a phone the versions take a row of their own. A Markdown Artifact can be annotated
+ * (AnnotatedText.tsx): 批注 in the head opens the list beside the text; on a phone a strip under it does. Reads through the runtime's `api`, so the
  * page that holds the data gives it to the work page (pages/CoordinatorPage.tsx).
  */
 export function CoordinatorFileViewer({
@@ -34,12 +40,30 @@ export function CoordinatorFileViewer({
   onVersion,
   onClose,
   onWorker,
-}: FileView & { coordinatorId: string }) {
+  focus,
+  onThread,
+  ended,
+}: FileView & {
+  coordinatorId: string;
+  /** Nothing more can be said to it: annotations are read only. */
+  ended: boolean;
+}) {
   const wide = useMediaQuery(WIDE_SCREEN);
   const file = files[index]!;
   const shown = 'n' in file ? file : null;
   const versions = shown ? versionsOf(shown, list) : [];
   const newer = shown && newerThan(shown, list);
+  const markable = shown && !shown.clearedAt && artifactKind(shown.mime) === 'doc' ? artifactId(shown) : undefined;
+  const annotating = useAnnotating({ id: coordinatorId, artifact: markable, ended, focus, onThread });
+  const escape = useRef<(() => boolean) | null>(null);
+  const onEscape = useCallback(() => escape.current?.() ?? false, []);
+  const annotated: MarkdownFrame | undefined =
+    annotating &&
+    ((text, area) => (
+      <AnnotatedText key={annotating.artifact} annotating={annotating} area={area} escape={escape}>
+        {text}
+      </AnnotatedText>
+    ));
   // With the latest cleared too there is nothing to send the reader to.
   const better = newer && !newer.clearedAt ? newer : null;
   const picker = shown && versions.length > 1 && (
@@ -61,6 +85,9 @@ export function CoordinatorFileViewer({
       onIndex={onIndex}
       onClose={onClose}
       phoneNewTab={false}
+      tools={annotating && wide ? <AnnotationToggle annotating={annotating} /> : undefined}
+      markdown={annotated}
+      onEscape={onEscape}
       notice={
         wide && better ? (
           <>
@@ -143,6 +170,32 @@ export function CoordinatorFileViewer({
         };
       }}
     />
+  );
+}
+
+/** Opens the list beside the text, and says what of it is not sent. */
+function AnnotationToggle({ annotating }: { annotating: Annotating }): ReactNode {
+  const { draft, sent, ended, panel, setPanel } = annotating;
+  const waiting = draft.annotations.length;
+  // Nothing was written and nothing can be.
+  if (ended && waiting === 0 && sent.length === 0) return null;
+  return (
+    <>
+      <HoverTip tip={ended ? '' : '选中正文里的文字就能写批注'}>
+        <Button
+          variant="secondary"
+          size="sm"
+          aria-pressed={panel}
+          className="aria-pressed:bg-pressed"
+          onClick={() => setPanel(!panel)}
+        >
+          <MessageSquareText className="size-3.5" />
+          批注
+          {waiting > 0 ? <span className="font-medium text-caution-ink tabular">· {waiting} 条没发</span> : null}
+        </Button>
+      </HoverTip>
+      <span aria-hidden className="h-5 w-px bg-rule" />
+    </>
   );
 }
 

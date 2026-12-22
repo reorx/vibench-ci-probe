@@ -55,6 +55,7 @@ import {
   defaultPrivacy,
   withDeadline,
   type AgentDeadlines,
+  type DeadlineOptions,
   type PrivacyOptions,
 } from './privacy.ts';
 import { HerdrBridge } from './herdr/bridge.ts';
@@ -99,7 +100,10 @@ export class Dispatcher {
   private readonly herdr?: HerdrBridge;
   private claudeAuthReapFailed = false;
   private readonly drivers: DriverRegistry;
+  /** The checks of the Agents (agent.inspect, agent.version): ended too when the connection they answer on is lost. */
   private readonly inspections = new Map<AbortController, Promise<unknown>>();
+  /** One at a time for each Agent. A lost connection leaves them running: half an update is worse than no answer. */
+  private readonly updates = new Map<AgentId, { abort: AbortController; done: Promise<unknown> }>();
   private readonly privacy: PrivacyOptions;
   private readonly deadlines: AgentDeadlines;
   private readonly record: RecordProcess;
@@ -148,8 +152,7 @@ export class Dispatcher {
               this.stopping = true;
               this.storage.stop();
               await this.stopHerdr();
-              for (const controller of this.inspections.keys()) controller.abort();
-              await Promise.allSettled(this.inspections.values());
+              await this.endAgentCommands();
               await this.shutdownSessions();
               const outcome = await selfUpdate({
                 serverUrl: config.serverUrl,
@@ -246,8 +249,7 @@ export class Dispatcher {
     await this.probes.stop();
     this.storage.stop();
     await this.stopHerdr();
-    for (const controller of this.inspections.keys()) controller.abort();
-    await Promise.allSettled(this.inspections.values());
+    await this.endAgentCommands();
     try {
       await this.shutdownSessions();
     } finally {
@@ -384,13 +386,16 @@ export class Dispatcher {
   }
 
   private async execute(command: Command): Promise<object> {
-    if (this.stopping && (command.name === 'agent.inspect' || command.name === 'herdr.terminal.open'))
+    const forAgent = isAgentCommand(command);
+    if (this.stopping && (forAgent || command.name === 'herdr.terminal.open'))
       throw new CommandError('shutting_down', 'dispatcher is shutting down');
-    if (command.name === 'agent.inspect' && command.payload.agent === 'claude') {
-      this.guard.assertAllowed();
-      if (this.claudeAuthReapFailed && command.payload.claudeAuth?.mode === 'api_key')
-        throw new CommandError('capability_unavailable', CLAUDE_AUTH_UNAVAILABLE);
-    }
+    if (forAgent && command.payload.agent === 'claude') this.guard.assertAllowed();
+    if (
+      this.claudeAuthReapFailed &&
+      command.name === 'agent.inspect' &&
+      command.payload.claudeAuth?.mode === 'api_key'
+    )
+      throw new CommandError('capability_unavailable', CLAUDE_AUTH_UNAVAILABLE);
     if (command.name.startsWith('herdr.terminal.') && !this.herdr)
       throw new CommandError('herdr_disabled', 'herdr is disabled');
     // git, statSync and a new file behind a waiting privacy prompt would hang; say so in seconds instead.
@@ -422,24 +427,19 @@ export class Dispatcher {
         return deviceCheck(command.payload, this.config);
       case 'agent.inspect': {
         const { agent, claudeAuth } = command.payload;
-        const controller = new AbortController();
         const driver = this.drivers.get(agent);
-        // Shutdown aborts the same controller; only the deadline makes it privacy_* / agent_timeout.
-        const inspection = withDeadline((signal) => driver.inspect(signal, claudeAuth && { claudeAuth }), {
-          abort: controller,
-          ms: this.deadlines.inspectMs,
-          probeLeadMs: this.deadlines.probeLeadMs,
-          entries: () => agentEntries(agent, this.privacy),
-          privacy: this.privacy,
-          what: `${agent} inspection`,
-        });
-        this.inspections.set(controller, inspection);
-        try {
-          return await inspection;
-        } finally {
-          this.inspections.delete(controller);
-        }
+        return this.checkAgent(agent, 'inspection', this.deadlines.inspectMs, (signal) =>
+          driver.inspect(signal, claudeAuth && { claudeAuth }),
+        );
       }
+      case 'agent.version': {
+        const driver = this.drivers.get(command.payload.agent);
+        return this.checkAgent(driver.agent, 'version check', this.deadlines.versionMs, (signal) =>
+          driver.version(signal),
+        );
+      }
+      case 'agent.update':
+        return this.updateAgent(command.payload.agent);
       case 'repo.commits':
         return repoCommits(command.payload);
       case 'repo.changes':
@@ -498,6 +498,65 @@ export class Dispatcher {
     }
   }
 
+  /** A question to an Agent, under its deadline. Shutdown and a lost connection abort it too; only the deadline makes it privacy_* / agent_timeout. */
+  private async checkAgent<T>(
+    agent: AgentId,
+    what: string,
+    ms: number,
+    run: (signal: AbortSignal) => Promise<T>,
+  ): Promise<T> {
+    const controller = new AbortController();
+    const check = withDeadline(run, this.agentDeadline(agent, what, ms, controller));
+    this.inspections.set(controller, check);
+    try {
+      return await check;
+    } finally {
+      this.inspections.delete(controller);
+    }
+  }
+
+  private async updateAgent(agent: AgentId): Promise<object> {
+    const driver = this.drivers.get(agent);
+    if (this.updates.has(agent))
+      throw new CommandError('agent_update_running', `an update of ${agent} is running already`);
+    const abort = new AbortController();
+    const done = withDeadline(
+      (signal) => driver.update(signal),
+      this.agentDeadline(agent, 'update', this.deadlines.updateMs, abort),
+    ).catch((error: unknown) => {
+      if (!this.stopping || !abort.signal.aborted) throw error;
+      const printed = error instanceof CommandError ? error.detail : undefined;
+      throw new CommandError('shutting_down', `dispatcher is shutting down; the ${agent} update was ended`, printed);
+    });
+    this.updates.set(agent, { abort, done });
+    this.log.info('agent update started', { agent });
+    try {
+      const report = await done;
+      this.log.info('agent update finished', { agent, before: report.before, after: report.after });
+      return report;
+    } finally {
+      this.updates.delete(agent);
+    }
+  }
+
+  private agentDeadline(agent: AgentId, what: string, ms: number, abort: AbortController): DeadlineOptions {
+    return {
+      abort,
+      ms,
+      probeLeadMs: this.deadlines.probeLeadMs,
+      entries: () => agentEntries(agent, this.privacy),
+      privacy: this.privacy,
+      what: `${agent} ${what}`,
+    };
+  }
+
+  /** Stopping: ends what runs for the Agents outside a session, and waits for it. */
+  private async endAgentCommands(): Promise<void> {
+    for (const controller of this.inspections.keys()) controller.abort();
+    for (const { abort } of this.updates.values()) abort.abort();
+    await Promise.allSettled([...this.inspections.values(), ...[...this.updates.values()].map(({ done }) => done)]);
+  }
+
   // A command that breaks the protocol still gets an answer when it has an id to answer to.
   private onInvalid(frame: unknown, problem: string) {
     const { kind, id, name, payload, claudeAuth, requestId } = (frame ?? {}) as Record<string, unknown>;
@@ -547,6 +606,10 @@ export class Dispatcher {
 function failure(id: string, name: string, error: ProtocolError): FailureResult {
   return { kind: 'result', id, name, ok: false, error };
 }
+
+type AgentCommand = Extract<Command, { name: 'agent.inspect' | 'agent.version' | 'agent.update' }>;
+const isAgentCommand = (command: Command): command is AgentCommand =>
+  ['agent.inspect', 'agent.version', 'agent.update'].includes(command.name);
 
 /** The repositories and worktrees a command runs git in, the directory it makes a file in. */
 function touchedPaths(command: Command): string[] {

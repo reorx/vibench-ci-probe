@@ -105,6 +105,8 @@ export interface WorldOptions {
   advisorCacheContextLimit?: number;
   /** The device's files (default: through the sessions package's fake runner). */
   deviceFiles?: DeviceFiles;
+  artifactBundleMaxBytes?: number;
+  artifactBundleMaxFiles?: number;
   /** The host's bytes for attachments and Artifacts. */
   files?: CoordinatorFiles;
   /** The device's $HOME. */
@@ -350,6 +352,8 @@ export async function seam(options: WorldOptions = {}, router?: ScriptedRouter):
     contextLimit: options.contextLimit,
     advisorCacheContextLimit: options.advisorCacheContextLimit,
     ...clockOptions(options),
+    ...(options.artifactBundleMaxBytes !== undefined ? { artifactBundleMaxBytes: options.artifactBundleMaxBytes } : {}),
+    ...(options.artifactBundleMaxFiles !== undefined ? { artifactBundleMaxFiles: options.artifactBundleMaxFiles } : {}),
     ...(options.files ? { files: options.files } : {}),
     deviceHome: () => options.deviceHome,
     log: logger(logs),

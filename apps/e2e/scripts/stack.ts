@@ -451,6 +451,7 @@ function describe(state: StackState): string {
     : '没有';
   return [
     `Web        ${state.webUrl}`,
+    ...(state.lanUrl ? [`局域网入口 ${state.lanUrl}（明文 HTTP，只在可信网络使用）`] : []),
     `用户名     ${state.username}`,
     `密码       ${state.password}`,
     `模型回退   ${state.model || '（claude 自己的默认模型）'}（会话以页面/API 的选择为准）`,

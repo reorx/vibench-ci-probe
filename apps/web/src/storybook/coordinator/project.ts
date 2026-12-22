@@ -210,7 +210,7 @@ function observedState(
   if (state?.state !== 'idle' || status !== 'active') return state;
   const [asked] = work.questions
     .filter((question) => question.status === 'open' && question.forWorker === name)
-    .map((question) => question.createdAt)
+    .map((question) => question.statusSince)
     .sort();
   if (!takeover && asked !== undefined)
     return {

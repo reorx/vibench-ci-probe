@@ -32,6 +32,21 @@ export function errorWords(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+/** Under the user's words, once the earlier message they reply to could not be read. */
+export function loadFailure(error: unknown): string {
+  const why = error instanceof ApiError && error.code === 'network_error' ? '连不上主机' : errorWords(error);
+  return `没加载出来：${why.replace(/。$/, '')}。点这里再试`;
+}
+
+/** Above the button that sent annotations, which stay as they were. */
+export function annotationFailure(error: unknown): string {
+  if (error instanceof CancelledError) return '没发出去：连接换过了。批注还在，可以再发';
+  const why = errorWords(error).replace(/。$/, '');
+  return answerLost(error)
+    ? `不确定送到没有：${why}。批注还在，Thread 里没出现再发`
+    : `没发出去：${why}。批注还在，可以再发`;
+}
+
 export type CoordinatorCommand =
   | 'send'
   | 'create'
@@ -81,20 +96,27 @@ export function takeoverConflict(error: unknown) {
   return ['worker_taken_over', 'takeover_changed', 'nothing_to_hand_back'].includes(code) ? code : null;
 }
 
+export interface FailureWords {
+  /** What the place it failed in calls the command, instead of the name here. */
+  name?: string;
+  /** It failed before the command was sent (a read it depends on): certainly not done, however that request ended. */
+  unsent?: boolean;
+}
+
 /** What a failed command says. One whose answer was lost is never called undone, nor asked for again. */
-export function commandFailure(command: CoordinatorCommand, error: unknown): string {
+export function commandFailure(command: CoordinatorCommand, error: unknown, words: FailureWords = {}): string {
   // The words were waiting when the connection changed under them (coordinator-sync.ts).
   if (error instanceof CancelledError) return '没发出去，原稿还在：连接换过了';
   if (command === 'send' && takeoverConflict(error)) return TAKEOVER_CHANGED;
   const why = errorWords(error);
-  const lost = answerLost(error);
+  const lost = !words.unsent && answerLost(error);
   if (command === 'send')
     return lost ? `不确定送到没有，原稿还在。Thread 里没出现再发：${why}` : `没发出去，原稿还在：${why}`;
   if (command === 'create') return lost ? `不确定建成没有，列表里没出现再建：${why}` : `没有建成：${why}`;
   // Someone else's answer or the Router's cancel got there first; the page reads the group again.
   if (command === 'answer' && error instanceof ApiError && error.code === 'question_not_open')
     return '这一组问题已经答过或取消了，你的回答没有送出。页面上是现在的状态';
-  const name = NAMES[command];
+  const name = words.name ?? NAMES[command];
   return lost ? `不确定这次${name}成没成，以页面读回的状态为准：${why}` : `${name}没成功：${why}`;
 }
 

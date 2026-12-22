@@ -46,6 +46,7 @@ export {
   createSessions,
   type ItemsPage,
   type ItemsQuery,
+  type SaidText,
   type Sessions,
   type SessionsApi,
   type SessionsDevice,

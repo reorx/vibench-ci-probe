@@ -28,3 +28,38 @@ export interface AgentEntry {
   stale: boolean;
   error?: ProtocolError;
 }
+
+/** An entry in GET /api/devices/:id/agents/versions: one for each Agent, installed or not. */
+export interface AgentVersion {
+  agent: AgentId;
+  /** null: not installed, or never answered since the Server started. */
+  current: string | null;
+  /** The newest version its installer publishes. null: not known, error says why. */
+  latest: string | null;
+  /** When current and latest were asked; null before the first answer. */
+  checkedAt: string | null;
+  /** Why the latest version is not known, or why the device was not asked now: offline, paused, no answer. */
+  error?: ProtocolError;
+  /** The sessions of this Agent with a process running on the device, from its last sample. */
+  sessions: number;
+  update: AgentUpdateState;
+}
+
+export type AgentUpdateState =
+  | { state: 'idle' }
+  | { state: 'running'; startedAt: string }
+  /**
+   * output is the end of what the update command printed, empty when it said nothing or never ran. error.code tells a
+   * failed command (agent_update_failed) from an outcome the Server does not know (dispatcher_disconnected,
+   * command_timeout): the update may still finish on the device then.
+   */
+  | { state: 'failed'; at: string; output: string; error: ProtocolError };
+
+export interface AgentVersionsResponse {
+  versions: AgentVersion[];
+}
+
+/** POST /api/devices/:id/agents/:agent/update, 202: the update runs on; GET .../agents/versions says how it goes. */
+export interface AgentUpdateResponse {
+  version: AgentVersion;
+}

@@ -21,6 +21,7 @@ import {
   sessionNotAllowed,
 } from './cli-access.ts';
 import type {
+  AgentUpdateResponse,
   AuthMethods,
   CliClient,
   CliClientsResponse,
@@ -44,6 +45,7 @@ import {
   saveClaudeRuntimeSettingsBody,
   saveFollowUpAgentSettingsBody,
   setupGuideBody,
+  agentParam,
   agentQuery,
 } from './schemas.ts';
 import { fileQuery, startIssueBody } from './schemas.ts';
@@ -78,6 +80,7 @@ import {
 } from './schemas.ts';
 import { getConnInfo } from '@hono/node-server/conninfo';
 import type { IncomingMessage } from 'node:http';
+import { isLanWebAddress } from './web-entry.ts';
 import { fromThisMachine } from './loopback.ts';
 import type { PairingService } from '../domain/pairing.ts';
 import {
@@ -148,6 +151,7 @@ import {
 } from './schemas.ts';
 import type { HerdrDirectory } from '../domain/herdr.ts';
 import type { DeviceService } from '../domain/devices.ts';
+import type { AgentVersions } from '../domain/agent-versions.ts';
 import type { DeviceChecks } from '../domain/device-checks.ts';
 import type { DevicePermissions } from '../domain/device-permissions.ts';
 import type { VersionAddress } from '../domain/issue-sessions/issue-items.ts';
@@ -179,6 +183,7 @@ import {
   coordinatorRouterThresholdBody,
   coordinatorReadBody,
   coordinatorOrdinalParam,
+  coordinatorSearchBody,
   coordinatorThreadQuery,
   coordinatorOverviewQuery,
   coordinatorSettingsBody,
@@ -227,6 +232,7 @@ export interface HttpDeps {
   devicePermissions: DevicePermissions;
   deviceAccess: DeviceAccessService;
   agentDirectory: AgentDirectory;
+  agentVersions: AgentVersions;
   coordinator: CoordinatorService;
   agentSessions: SessionsApi;
   projects: ProjectService;
@@ -481,7 +487,9 @@ export function createHttpApp(deps: HttpDeps): Hono<Env> {
   app.post(LOGIN_PATH, async (c) => {
     if (isTunnel(c)) throw new AppError(403, 'password_not_allowed', '经中转连接时只能用通行密钥登录');
     const body = await readBody(c, loginBody);
-    const { user, token } = await auth.login(body.username, body.password);
+    const peer = getConnInfo(c).remote.address?.replace(/^::ffff:/i, '');
+    const loopback = peer === '::1' || !!peer?.startsWith('127.');
+    const { user, token } = await auth.login(body.username, body.password, loopback);
     setLoginCookie(c, deps.config, token, auth.ttlMs(false));
     return c.json({ user });
   });
@@ -493,6 +501,7 @@ export function createHttpApp(deps: HttpDeps): Hono<Env> {
       password: !tunnel,
       passkey: tunnel && Boolean(deps.config.webOrigin),
       webOrigin: deps.config.webOrigin ?? null,
+      accountMissing: !tunnel && auth.username() === null,
     } satisfies AuthMethods);
   });
   app.post('/api/auth/passkey/login/options', async (c) => {
@@ -646,6 +655,12 @@ export function createHttpApp(deps: HttpDeps): Hono<Env> {
       ),
     ),
   );
+  app.get('/api/devices/:id/agents/versions', async (c) => c.json(await deps.agentVersions.list(c.req.param('id'))));
+  app.post('/api/devices/:id/agents/:agent/update', (c) => {
+    const agent = parse(agentParam, c.req.param('agent'));
+    const version = deps.agentVersions.start(c.req.param('id'), agent, c.get('user').id);
+    return c.json({ version } satisfies AgentUpdateResponse, 202);
+  });
   app.get('/api/devices/pairings/:id', (c) => c.json(deps.pairing.status(c.req.param('id'))));
   app.post('/api/devices/pairings', async (c) => {
     verified(c, auth);
@@ -966,6 +981,10 @@ export function createHttpApp(deps: HttpDeps): Hono<Env> {
     const seq = parse(coordinatorOrdinalParam, c.req.param('seq'));
     return c.json(deps.coordinator.entry(c.req.param('id'), seq));
   });
+  app.post('/api/coordinators/:id/search', async (c) => {
+    const input = await readBody(c, coordinatorSearchBody);
+    return c.json(deps.coordinator.search(c.req.param('id'), input));
+  });
   app.get('/api/coordinators/:id/blocks/:n', (c) => {
     const n = parse(coordinatorOrdinalParam, c.req.param('n'));
     return c.json(deps.coordinator.block(c.req.param('id'), n));
@@ -974,8 +993,20 @@ export function createHttpApp(deps: HttpDeps): Hono<Env> {
     const page = parse(coordinatorWorkerItemsQuery, c.req.query());
     return c.json(deps.coordinator.workerItems(c.req.param('id'), c.req.param('name'), page));
   });
-  // Files of the Coordinator (attachments, Artifacts' snapshots) and files Workers' replies mention, by
-  // id or number only (kb/plans/coordinator/artifacts.md B3); login only, like every coordinator route.
+  // A relative path is only a key in this version's saved tree, never a path on a device.
+  app.get('/api/coordinators/:id/artifacts/:key/annotations', (c) =>
+    c.json(deps.coordinator.artifactAnnotations(c.req.param('id'), c.req.param('key'))),
+  );
+  app.get('/api/coordinators/:id/artifacts/:key/tree/:path{.+}', (c) =>
+    deps.fileServer.serveFile(
+      deps.coordinator.artifactFile(c.req.param('id'), c.req.param('key'), c.req.param('path')),
+      {
+        range: c.req.header('Range'),
+        ifNoneMatch: c.req.header('If-None-Match'),
+        view: parse(fileQuery, c.req.query()).view,
+      },
+    ),
+  );
   app.get('/api/coordinators/:id/files/:fileId', (c) =>
     deps.fileServer.serveFile(deps.coordinator.file(c.req.param('id'), c.req.param('fileId')), {
       range: c.req.header('Range'),
@@ -1590,7 +1621,7 @@ function setLoginCookie(c: Ctx, config: Config, token: string, ttlMs: number): v
     path: '/',
     httpOnly: true,
     sameSite: 'Lax',
-    secure: config.cookieSecure === 'auto' ? isHttps(c) : config.cookieSecure,
+    secure: !isLanWebAddress(c.req.raw) && (config.cookieSecure === 'auto' ? isHttps(c) : config.cookieSecure),
     maxAge: Math.floor(ttlMs / 1000),
   });
 }

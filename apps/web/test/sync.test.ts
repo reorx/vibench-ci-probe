@@ -1,6 +1,8 @@
 import { QueryClient, QueryObserver } from '@tanstack/react-query';
 import { describe, expect, it, vi } from 'vitest';
 import type {
+  AgentEntry,
+  AgentVersion,
   Device,
   Issue,
   IssueActivity,
@@ -25,6 +27,7 @@ import {
   toolCall,
   userMessage,
 } from './support/items.ts';
+import { agentDirectory } from '../src/storybook/fixtures.ts';
 import { type IssueChanges, withChanges } from '../src/storybook/issue-changes.ts';
 
 it.each([false, true])('收到生效回报后重读列表，删除后清除（首次读取尚在途：%s）', async (pending) => {
@@ -1757,4 +1760,59 @@ describe('不重连换订阅之后只补读新加的会话（afterSubscribed）'
 
     expect(listItems).not.toHaveBeenCalled();
   });
+});
+
+it('模型页面刷新一个 Agent：在途的旧读取不盖掉结果，同设备的选择器重读，别的 Agent 和设备不动', async () => {
+  const { queryClient, sync } = setup();
+  const reads: string[] = [];
+  const old = Promise.withResolvers<AgentEntry[]>();
+  const watch = (name: string, queryKey: readonly unknown[], first?: Promise<AgentEntry[]>) => {
+    if (!first) queryClient.setQueryData(queryKey, []);
+    const queryFn = () => {
+      reads.push(name);
+      return first ?? Promise.resolve([]);
+    };
+    return new QueryObserver(queryClient, { queryKey, queryFn, staleTime: Infinity }).subscribe(() => {});
+  };
+  const checked = queryKeys.deviceAgent('dev_1', 'claude');
+  const stops = [
+    watch('claude', checked, old.promise),
+    watch('codex', queryKeys.deviceAgent('dev_1', 'codex')),
+    watch('picker', ['agents', 'dev_1', 'prj_1']),
+    // Its command line may be another version now.
+    watch('versions', queryKeys.agentVersions('dev_1')),
+    watch('other device', ['agents', 'dev_2', null]),
+  ];
+  const found = agentDirectory().slice(0, 1);
+  await sync.storeDeviceAgent('dev_1', 'claude', found);
+  old.resolve([]);
+  await vi.waitFor(() => expect(queryClient.isFetching()).toBe(0));
+  expect(reads).toEqual(['claude', 'picker', 'versions']);
+  expect(queryClient.getQueryData(checked)).toEqual(found);
+  for (const stop of stops) stop();
+  sync.dispose();
+});
+
+it('模型页面开始更新一个 Agent：在途的旧版本读取不盖掉「正在更新」，别的 Agent 不动', async () => {
+  const { queryClient, sync } = setup();
+  const idle = (agent: AgentVersion['agent']): AgentVersion => ({
+    agent,
+    current: '1.0.0',
+    latest: '1.1.0',
+    checkedAt: null,
+    sessions: 0,
+    update: { state: 'idle' },
+  });
+  const queryKey = queryKeys.agentVersions('dev_1');
+  queryClient.setQueryData(queryKey, [idle('claude'), idle('codex')]);
+  const old = Promise.withResolvers<AgentVersion[]>();
+  const stop = new QueryObserver(queryClient, { queryKey, queryFn: () => old.promise }).subscribe(() => {});
+  await vi.waitFor(() => expect(queryClient.isFetching()).toBe(1));
+  const running: AgentVersion = { ...idle('claude'), update: { state: 'running', startedAt: '2026-12-22T06:00:00.000Z' } };
+  await sync.storeAgentVersion('dev_1', running);
+  old.resolve([idle('claude'), idle('codex')]);
+  await vi.waitFor(() => expect(queryClient.isFetching()).toBe(0));
+  expect(queryClient.getQueryData(queryKey)).toEqual([running, idle('codex')]);
+  stop();
+  sync.dispose();
 });

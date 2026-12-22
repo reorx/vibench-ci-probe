@@ -77,6 +77,12 @@ export interface CoordinatorTask {
   createdBy: string;
   createdEntry: number;
   approvalEntry: number | null;
+  /** Only for done Tasks. staleSince points at the first visible later implementation turn in the Thread. */
+  approval: {
+    kind: 'independent' | 'user' | 'self' | 'coordinator';
+    by: string | null;
+    staleSince: number | null;
+  } | null;
   droppedReason: string | null;
   createdAt: string;
   updatedAt: string;
@@ -149,11 +155,13 @@ export interface CoordinatorQuestion {
   options: { name: string; description?: string }[];
   recommend: string;
   forWorker: string | null;
-  /** Worker name and its latest reply confirmed delivered at the time of asking.
+  /** Worker name and the proposing turn or latest delivered reply.
    * API 105: E:n names a Thread entry, #N names an Issue. */
   links: string[];
   askedEntry: number;
-  status: 'open' | 'answered' | 'cancelled' | 'skipped';
+  /** Worker call that proposed this Question. Retained on release and cancellation. */
+  proposedEntry: number | null;
+  status: 'proposed' | 'open' | 'answered' | 'cancelled' | 'skipped';
   statusSince: string;
   answer: CoordinatorQuestionAnswerInput | null;
   answeredBy: string | null;
@@ -258,8 +266,9 @@ type WorkerTurnEnd = SettlingRefused & {
   backgroundTasks: number;
   backgroundTaskDetails?: WorkerBackgroundTask[];
   tasks: { action: 'create_task' | 'drop_task'; ids: string[] }[];
+  proposed?: string[];
   /** The last submission per path this turn, in submission order; absent when none (and on replies before API 92). */
-  artifacts?: { id: string; title: string; path: string }[];
+  artifacts?: { id: string; title: string; path: string; files?: number }[];
   role: string | null;
   cwd: string;
   sessionNumber: number;
@@ -270,6 +279,8 @@ type WorkerTurnEnd = SettlingRefused & {
 
 type SystemEvent =
   | { event: 'preference_changed'; preference: CoordinatorPreference; dropped: string[] }
+  /** API 165: the device lists other models, so the same words name others. preference: as it stands now. */
+  | { event: 'models_changed'; moved: ModelMove[]; skipped: ModelSkip[]; preference: CoordinatorPreference }
   | { event: 'reminder_due'; reminders: Pick<CoordinatorReminder, 'id' | 'text' | 'dueAt'>[] }
   | ({ event: 'worker_stalled' } & CoordinatorWorkerStall & {
         worker: string;
@@ -290,6 +301,7 @@ type SystemEvent =
       tasks: { id: string; status: string }[];
       workers: { name: string; state: string }[];
     }
+  | { event: 'proposal_reminder' }
   | { event: 'questions_cancelled'; worker: string; questions: string[] }
   | { event: 'taken_over'; worker: string }
   | { event: 'handed_back'; worker: string; summary?: false }
@@ -346,8 +358,16 @@ type SystemEvent =
       via?: 'session';
     };
 
+/** E:<seq> for a reply, A<n>-<version> for an annotation. */
+export type CoordinatorRef = { to: string } | { to: string; quote: string; text: string };
+
+export interface CoordinatorArtifactAnnotationsResponse {
+  annotations: { entry: number; at: string; quote: string; text: string }[];
+}
+
 interface EntryContent {
   'user.message': {
+    refs?: CoordinatorRef[];
     recap?: true;
     overview?: true;
     text: string;
@@ -407,7 +427,9 @@ export interface CoordinatorBatch {
 }
 
 export interface CoordinatorMessageInput {
-  /** May be blank when attachments are given. */
+  /** At most 50 references, for the Router only. */
+  refs?: CoordinatorRef[];
+  /** May be blank when attachments or annotations are given. */
   text: string;
   /** Upload ids (upl_…) from POST /api/attachments, at most 20, made by the same login, for the addressed Worker or Router. */
   attachments?: string[];
@@ -528,6 +550,8 @@ export interface WorkerDisplayResponse {
 export interface CoordinatorWorkerRegistration extends Omit<CoordinatorWorker, 'state' | 'currentSessionId'> {
   switchRequested: boolean;
   pinnedAt: string | null;
+  /** API 163: when it was last archived; null while active. */
+  archivedAt: string | null;
   color: WorkerColor | null;
   contextSwitch: { tokens: number; cacheTokens: number } | null;
   currentSession: { n: number; id: string } | null;
@@ -616,6 +640,8 @@ export interface CoordinatorTaskDetail extends Omit<CoordinatorTask, 'note'> {
  * A file a Worker submitted (A<n>-<version> including version one, legacy bare IDs pin version one), a snapshot taken then. Its bytes: GET /api/coordinators/:id/files/:fileId.
  */
 export interface CoordinatorArtifact {
+  /** Snapshot members relative to the main file's directory. Kept after clearing. */
+  files: { path: string; fileId: string; name: string; mime: string; size: number }[];
   n: number;
   version: number;
   clearedAt: string | null;
@@ -830,6 +856,74 @@ export interface CoordinatorEntryResponse {
   blocks: CoordinatorBlockSummary[];
 }
 
+/** mine: the user's words in the Thread and answers. received: replies to them. all: both, and the rest that was written. */
+export type CoordinatorSearchScope = 'mine' | 'received' | 'all';
+
+/** POST /api/coordinators/:id/search: the whole Thread, whatever the page has read, and what the Workers wrote in their sessions. */
+export interface CoordinatorSearchInput {
+  /** At most 256 characters. Blank lists everything in the scope but write_status calls and 'session.text'. */
+  query: string;
+  scope: CoordinatorSearchScope;
+  /** The cursor a previous page gave: what is older than it. */
+  before?: string;
+  /** 1–100, default 50. */
+  limit?: number;
+}
+
+export interface CoordinatorSearchHit {
+  /** Unique in a result list: 'E:129', for 'session.text' 'S:<sessionId>:<itemId>'. */
+  key: string;
+  /** The Thread entry a click goes to. null: 'session.text' of a turn that has no reply in the Thread (yet). */
+  seq: number | null;
+  at: string;
+  kind:
+    | 'user.message'
+    | 'user.answer'
+    | 'router.turn_end'
+    | 'worker.turn_end'
+    | 'worker.message'
+    | 'router.call'
+    | 'worker.call'
+    /** What a Worker wrote in its session on the way to its reply. Not in the Thread; only in the scope `all`. */
+    | 'session.text';
+  /** 'user', 'router' or a Worker's name. */
+  from: string;
+  to: string | null;
+  /** The tool of a call. */
+  tool?: string;
+  /**
+   * Said in a Worker's session (a direct talk): the user's words there, the turn ends only they caused, and
+   * 'session.text' of such a turn.
+   */
+  viaSession?: true;
+  /** The beginning without a query; else the stretch around the first hit. */
+  text: string;
+  cutStart: boolean;
+  cutEnd: boolean;
+  /** Where in `text` the words are, [start, end), in order, none over another. */
+  hits: [number, number][];
+  /** How many places in the whole message; 0 without a query. */
+  hitCount: number;
+  /** user.message: how many attachments. */
+  files: number;
+  /**
+   * The entry's links as the Thread gives them (API 105): the Questions an answer covered, the Task, Question,
+   * Decision, Flag, Artifact or Issue a call made or changed, a Worker's name. Empty for 'session.text'.
+   */
+  links: string[];
+  /** 'session.text': whose session, which of that Worker's, and the item and turn there. */
+  session?: { worker: string; n: number; item: number; turn: number | null };
+}
+
+export interface CoordinatorSearchResponse {
+  /** Newest first, of the scope asked for. */
+  hits: CoordinatorSearchHit[];
+  /** How many the same query finds in each scope, whichever was asked for. */
+  totals: Record<CoordinatorSearchScope, number>;
+  /** null: nothing older. */
+  before: string | null;
+}
+
 export interface CoordinatorBlockResponse {
   rev: number;
   block: CoordinatorBlockSummary;
@@ -904,6 +998,22 @@ export interface CoordinatorPreferredModel {
     | 'claude_only'
     | 'router_unsupported'
     | null;
+}
+/** API 165: an alias that names another model now. Without the Agent and the effort it was written with. */
+export interface ModelMove {
+  alias: string;
+  /** null: it was not usable before. */
+  from: string | null;
+  to: string;
+}
+/** API 165: an entry that was usable and is not any more. */
+export interface ModelSkip {
+  text: string;
+  problem: NonNullable<CoordinatorPreferredModel['problem']>;
+  /** unsupported_effort: the model the words name now. Otherwise the one they named before. */
+  model: string | null;
+  /** Who ran on it and uses another entry now: router, default or a role. Empty for a spare. */
+  usedBy: string[];
 }
 export interface CoordinatorRolePreference {
   name: string;

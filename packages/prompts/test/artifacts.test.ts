@@ -5,6 +5,12 @@ import { artifactRefusalText, artifactSubmitted, renderWithAttachments, submitAr
 // coordinator-interactions.md 9b).
 
 describe('submit_artifact', () => {
+  it('appends the count and skipped files after the version information', () => {
+    expect(artifactSubmitted('A3-2', 'A3-1', 1, [{ path: 'one.png', reason: 'changed' }])).toBe(
+      'A3-2. Updates A3-1. Refer to it by this ID in your reply.\n' +
+        'Included 1 referenced file.\nSkipped:\n- "one.png" (changed while reading)',
+    );
+  });
   it('returns the ID to refer to', () => {
     expect(artifactSubmitted('A3')).toBe('A3. Refer to it by this ID in your reply.');
     expect(submitArtifactText).toContain('Changed source code is not an Artifact');

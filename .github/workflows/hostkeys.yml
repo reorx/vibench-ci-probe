@@ -1,0 +1,22 @@
+# Which SSH host keys a fresh machine has, and whether its own ssh-keygen reads them. Prints key types only.
+name: hostkeys
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  keys:
+    runs-on: ${{ matrix.system }}
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        system: [macos-15-intel, macos-26-intel]
+    steps:
+      - run: |
+          sw_vers -productVersion
+          ssh -V
+          for file in /etc/ssh/ssh_host_*_key.pub; do
+            if /usr/bin/ssh-keygen -lf "$file" > /dev/null 2>&1; then read=reads; else read=refuses; fi
+            echo "$(basename "$file"): $(cut -d' ' -f1 "$file"), ssh-keygen $read it"
+          done

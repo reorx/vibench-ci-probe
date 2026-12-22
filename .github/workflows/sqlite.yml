@@ -1,0 +1,17 @@
+# The system SQLite on each macOS image, and whether it takes ORDER BY inside an aggregate. Manual only, no secrets.
+name: sqlite
+on: workflow_dispatch
+permissions: {}
+jobs:
+  sqlite:
+    strategy:
+      fail-fast: false
+      matrix:
+        system: [macos-14, macos-15, macos-26]
+    runs-on: ${{ matrix.system }}
+    timeout-minutes: 5
+    steps:
+      - run: |
+          sw_vers -productVersion
+          /usr/bin/sqlite3 --version
+          /usr/bin/sqlite3 :memory: "select json_group_array(value order by key) from json_each('[1,2]')"

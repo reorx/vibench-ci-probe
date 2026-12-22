@@ -126,8 +126,9 @@ jobs:
               accept) accept 1.2.4 ;;
               # From an older stable, e.g. accept:1.1.2, for an upgrade that migrates the database.
               accept:*) accept "${SUITE#accept:}" ;;
-              # One package's tests on its own: pkg:apps/server
-              pkg:*) pnpm --dir "${SUITE#pkg:}" test ;;
+              # One package's tests on its own: pkg:apps/server. With bash: the Server's script does arithmetic that
+              # Ubuntu's sh (dash) refuses.
+              pkg:*) npm_config_script_shell=/bin/bash pnpm --dir "${SUITE#pkg:}" test ;;
               *) echo "unknown suite $SUITE"; return 2 ;;
             esac
           }

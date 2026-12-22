@@ -84,7 +84,7 @@ jobs:
 
       # WebKit too: test:build opens the hosted shell in the iPhone's engine.
       - name: Browsers
-        if: contains(fromJSON('["unit","unit-quiet","stories","stories-package","hosted-e2e","web-build","mac-gates","linux-units","pkg:packages/noise"]'), matrix.suite)
+        if: contains(fromJSON('["unit","unit-quiet","stories","stories-package","hosted-e2e","web-build","mac-gates","rest","linux-units","pkg:packages/noise"]'), matrix.suite)
         run: |
           options=()
           if [ "$RUNNER_OS" = Linux ]; then options+=(--with-deps); fi
@@ -201,7 +201,7 @@ jobs:
           set +e
           # Three setup tests of apps/cli name http://127.0.0.1:7897 as the Claude proxy, and the Dispatcher's launcher
           # waits until something listens there: on the maintainer's Mac a proxy does, here this stands in for it.
-          if [ "$SUITE" = mac-only ]; then
+          if [ "$SUITE" = mac-only ] || [ "$SUITE" = rest ]; then
             python3 -m http.server 7897 --bind 127.0.0.1 --directory "$(mktemp -d)" > /dev/null 2>&1 &
           fi
           # macOS machines are scarce: several suites one after another on one of them.
@@ -210,6 +210,12 @@ jobs:
             short) several=(typecheck relay relay-slow relay-build release-build) ;;
             # The unit tests that need macOS.
             mac-only) several=(pkg:packages/home pkg:apps/e2e pkg:apps/cli pkg:apps/dispatcher) ;;
+            # What GitHub found no machine for, on one: those four packages three times, all unit tests, an upgrade
+            # that migrates the database.
+            rest)
+              for _ in 1 2 3; do several+=(pkg:packages/home pkg:apps/e2e pkg:apps/cli pkg:apps/dispatcher); done
+              several+=(unit accept:1.1.2)
+              ;;
             # Two old versions on one machine: 1.1.2 has fewer migrations than 1.2.5, 1.2.4 as many.
             accept-both) several=(accept:1.1.2 accept) ;;
             # Everything else a release checks on macOS, on one machine.
@@ -222,8 +228,10 @@ jobs:
           esac
           if [ "${#several[@]}" -gt 0 ]; then
             failed=0
+            number=0
             for SUITE in "${several[@]}"; do
-              measure "$RUNNER_TEMP/probe/$(printf '%s' "$SUITE" | tr ':/' '--')"
+              number=$((number + 1))
+              measure "$RUNNER_TEMP/probe/$number-$(printf '%s' "$SUITE" | tr ':/' '--')"
               [ "$code" = 0 ] || failed=1
             done
             exit "$failed"

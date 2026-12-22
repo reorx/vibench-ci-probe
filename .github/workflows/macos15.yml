@@ -1,0 +1,170 @@
+# One-off probe: does the fixed package install, recover a stuck 1.2.5 and pass its unit tests on macOS 15.
+# Manual only. No secrets, no signing, no deployment, no Release.
+name: macos15
+run-name: ${{ inputs.label }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      label:
+        description: What this run is for
+        default: macos15
+      accept:
+        description: 'JSON array of machines: a runner label and the scenarios it runs one after another'
+        default: >-
+          [{"system":"macos-15","scenarios":"fresh recover reinstall"},
+          {"system":"macos-15","scenarios":"recover reinstall fresh"},
+          {"system":"macos-26","scenarios":"upgrade"}]
+      units:
+        description: 'JSON array of machines: the packages whose tests a macos-15 machine runs one after another'
+        default: '["apps/server packages/sessions packages/coordinator apps/dispatcher"]'
+      build_run:
+        description: Take the packages of this earlier run instead of building them
+        default: ''
+      release:
+        description: Take the signed package of this public Release (X.Y.Z) instead, the way its users get it
+        default: ''
+
+permissions:
+  contents: read
+  actions: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    if: inputs.build_run == '' && inputs.release == '' && inputs.accept != '[]'
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Node and Bun at mise.toml's versions.
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        with:
+          version: 2026.12.15
+      - name: Install dependencies
+        run: |
+          npm install --global "$(node -p "require('./package.json').packageManager")"
+          mise reshim
+          pnpm install --frozen-lockfile
+      # broken: its Server does not start, for the upgrade that fails.
+      - name: Build
+        run: |
+          pnpm release build --ref HEAD --version "1.2.6-probe.$GITHUB_RUN_NUMBER" --out "$RUNNER_TEMP/packages/good"
+          pnpm release verify "$RUNNER_TEMP"/packages/good/*.tar.gz
+          pnpm release build --ref HEAD --version "1.2.6-broken.$GITHUB_RUN_NUMBER" --test-break server-start \
+            --out "$RUNNER_TEMP/packages/broken"
+          cp deploy/release/install.sh "$RUNNER_TEMP/packages/"
+          ls -lR "$RUNNER_TEMP/packages"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: packages
+          path: ${{ runner.temp }}/packages
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error
+
+  accept:
+    needs: build
+    if: ${{ !cancelled() && inputs.accept != '[]' && (needs.build.result == 'success' || inputs.build_run != '' || inputs.release != '') }}
+    name: ${{ matrix.machine.system }}, ${{ matrix.machine.scenarios }}
+    runs-on: ${{ matrix.machine.system }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: ${{ fromJSON(inputs.accept) }}
+    steps:
+      # Only the scripts. No Node, no Bun: a user's Mac has none of them.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github
+      - name: Download the Release
+        if: inputs.release != ''
+        env:
+          RELEASE: ${{ inputs.release }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/packages/good"
+          cd "$RUNNER_TEMP/packages"
+          from=https://github.com/reorx/vibench/releases/download/v$RELEASE
+          curl -fsSL "$from/install.sh" -o install.sh
+          curl -fsSL "$from/release.json" -o "good/vibench-$RELEASE-darwin-arm64.release.json"
+          curl -fsSL "$from/vibench-$RELEASE-darwin-arm64.tar.gz" -o "good/vibench-$RELEASE-darwin-arm64.tar.gz"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: inputs.release == ''
+        with:
+          name: packages
+          path: ${{ runner.temp }}/packages
+          run-id: ${{ inputs.build_run || github.run_id }}
+          github-token: ${{ github.token }}
+      - name: Scenarios
+        env:
+          SCENARIOS: ${{ matrix.machine.scenarios }}
+          RELEASE: ${{ inputs.release }}
+        run: |
+          read -ra scenarios <<< "$SCENARIOS"
+          bash .github/macos15/accept.sh "$RUNNER_TEMP/packages" "$RUNNER_TEMP/logs" "${scenarios[@]}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: accept-${{ strategy.job-index }}-${{ matrix.machine.system }}
+          path: ${{ runner.temp }}/logs
+          retention-days: 14
+
+  units:
+    if: inputs.units != '[]'
+    name: macos-15, ${{ matrix.packages }}
+    runs-on: macos-15
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        packages: ${{ fromJSON(inputs.units) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        with:
+          version: 2026.12.15
+      - name: Install dependencies
+        run: |
+          npm install --global "$(node -p "require('./package.json').packageManager")"
+          mise reshim
+          pnpm install --frozen-lockfile
+      - name: SQLite the tests run on
+        run: |
+          sw_vers
+          bun -e 'import { DatabaseSync } from "node:sqlite"; import { Database } from "bun:sqlite";
+            const q = "select sqlite_version() v";
+            console.log("node:sqlite", new DatabaseSync(":memory:").prepare(q).get().v, "bun:sqlite", new Database(":memory:").query(q).get().v);'
+      - name: Tests
+        env:
+          PACKAGES: ${{ matrix.packages }}
+          npm_config_script_shell: /bin/bash
+        run: |
+          failed=0
+          for package in $PACKAGES; do
+            folder=$RUNNER_TEMP/logs/${package//\//-}
+            mkdir -p "$folder"
+            SECONDS=0
+            set +e
+            pnpm --dir "$package" test 2>&1 | tee "$folder/output.log"
+            code=${PIPESTATUS[0]}
+            set -e
+            [ "$code" = 0 ] || failed=1
+            printf '{"suite":"pkg:%s","system":"macos-15","round":1,"exit":%s,"seconds":%s}\n' "$package" "$code" "$SECONDS" |
+              tee "$folder/result.json"
+          done
+          exit "$failed"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: units-${{ strategy.job-index }}
+          path: ${{ runner.temp }}/logs
+          retention-days: 14
